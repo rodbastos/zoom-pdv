@@ -43,6 +43,28 @@ export interface AppConfig {
   catalog_item_ids?: string[]
 }
 
+export interface ConfigProfile extends AppConfig {
+  id: string
+  nome: string
+}
+
+export type Role = 'admin' | 'user'
+
+export interface UserSettings {
+  theme?: 'light' | 'dark'
+  perfil_id?: string | null
+}
+
+export interface PdvUser {
+  uid: string
+  email: string
+  nome: string
+  foto?: string | null
+  role: Role
+  active: boolean
+  settings?: UserSettings
+}
+
 export interface SalePayment {
   forma_pagamento_id: number
   forma_pagamento_nome: string
@@ -63,6 +85,7 @@ export interface LocalSale {
   gc_venda_id?: number | null
   error?: string | null
   tries: number
+  vendedor?: string | null
 }
 
 export interface CatalogResponse {

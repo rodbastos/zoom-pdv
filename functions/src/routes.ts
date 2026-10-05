@@ -1,31 +1,33 @@
 import cors from 'cors'
-import express from 'express'
+import express, { type Request } from 'express'
+import { FieldValue } from 'firebase-admin/firestore'
+import { invalidateUser, requireAdmin, requireAuth, userOf } from './auth'
 import { gcGet, gcGetAll } from './gestaoClick'
 import { referenceData, retryPendingSales, submitSaleToGestaoClick } from './sales'
 import {
   countPending,
+  createProfile,
+  deleteProfile,
   getCache,
   getConfig,
+  getProfile,
   getSale,
+  getUser,
+  listProfiles,
   listSalesByStatus,
+  listUsers,
+  putProfile,
   putSale,
+  putUser,
   saveConfig,
   setCache,
 } from './store'
-import type { NamedRef, SaleIn } from './types'
+import type { AppConfig, ConfigProfile, NamedRef, SaleIn, UserSettings } from './types'
 
 export const app = express()
 app.use(cors({ origin: true }))
 app.use(express.json({ limit: '1mb' }))
-
-app.use((req, res, next) => {
-  const required = process.env.PDV_API_KEY
-  if (required && req.headers['x-pdv-key'] !== required) {
-    res.status(401).json({ error: 'Chave do PDV inválida ou ausente' })
-    return
-  }
-  next()
-})
+app.use(requireAuth)
 
 const num = (v: unknown): number => {
   const n = Number(v)
@@ -35,6 +37,56 @@ const num = (v: unknown): number => {
 const strOrNull = (v: unknown): string | null => {
   const s = typeof v === 'string' ? v.trim() : ''
   return s || null
+}
+
+const CONFIG_KEYS = [
+  'loja_id',
+  'situacao_id',
+  'consumidor_cliente_id',
+  'termo_texto',
+  'nome_canal_venda',
+  'catalog_item_ids',
+] as const
+
+function configPatchFrom(body: unknown): { patch: Partial<AppConfig> } | { error: string } {
+  const b = (body ?? {}) as Record<string, unknown>
+  const patch: Record<string, unknown> = {}
+  for (const k of CONFIG_KEYS) {
+    if (k === 'catalog_item_ids') continue
+    if (k in b) patch[k] = b[k]
+  }
+  if ('catalog_item_ids' in b) {
+    if (
+      !Array.isArray(b.catalog_item_ids) ||
+      !b.catalog_item_ids.every(
+        (id) => typeof id === 'string' && /^(produto:\d+:\d+|servico:\d+)$/.test(id),
+      )
+    ) {
+      return { error: 'Seleção do catálogo inválida' }
+    }
+    patch.catalog_item_ids = [...new Set(b.catalog_item_ids as string[])]
+  }
+  return { patch: patch as Partial<AppConfig> }
+}
+
+interface ResolvedConfig {
+  base: AppConfig
+  config: AppConfig
+  perfil: { id: string; nome: string } | null
+}
+
+async function resolveConfigFor(req: Request): Promise<ResolvedConfig> {
+  const base = await getConfig()
+  const pid = userOf(req).settings?.perfil_id
+  const perfilDoc = pid ? await getProfile(String(pid)) : null
+  if (!perfilDoc) return { base, config: base, perfil: null }
+  const config = { ...base } as Record<string, unknown>
+  const src = perfilDoc as unknown as Record<string, unknown>
+  for (const k of CONFIG_KEYS) {
+    // num perfil, campo nulo/ausente herda o valor do Padrão
+    if (src[k] != null) config[k] = src[k]
+  }
+  return { base, config: config as AppConfig, perfil: { id: perfilDoc.id, nome: perfilDoc.nome } }
 }
 
 function fotoUrl(fotos: unknown): string | null {
@@ -140,6 +192,123 @@ export async function fetchCatalog() {
   }
 }
 
+app.get('/api/me', (req, res) => {
+  res.json({ user: userOf(req) })
+})
+
+app.put('/api/me/settings', async (req, res) => {
+  const me = userOf(req)
+  const body = (req.body ?? {}) as Partial<UserSettings>
+  const settings: UserSettings = { ...(me.settings ?? {}) }
+  if ('theme' in body) {
+    if (body.theme === 'light' || body.theme === 'dark') settings.theme = body.theme
+    else delete settings.theme
+  }
+  if ('perfil_id' in body) {
+    const pid = body.perfil_id
+    if (!pid) {
+      delete settings.perfil_id
+    } else {
+      if (!(await getProfile(String(pid)))) {
+        res.status(400).json({ error: 'Perfil de configuração não encontrado' })
+        return
+      }
+      settings.perfil_id = String(pid)
+    }
+  }
+  await putUser(me.uid, { settings })
+  invalidateUser(me.uid)
+  res.json({ settings })
+})
+
+app.get('/api/users', requireAdmin, async (_req, res) => {
+  res.json({ users: await listUsers() })
+})
+
+app.get('/api/profiles', async (_req, res) => {
+  res.json({ profiles: await listProfiles() })
+})
+
+app.post('/api/profiles', requireAdmin, async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>
+  const nome = strOrNull(body.nome)
+  if (!nome) {
+    res.status(400).json({ error: 'Nome do perfil obrigatório' })
+    return
+  }
+  const parsed = configPatchFrom(body)
+  if ('error' in parsed) {
+    res.status(400).json({ error: parsed.error })
+    return
+  }
+  // campos nulos não viram override — o perfil herda do Padrão
+  const fields = Object.fromEntries(
+    Object.entries(parsed.patch).filter(([, v]) => v != null),
+  ) as Partial<AppConfig>
+  const id = await createProfile({ nome, ...fields })
+  res.json({ id, nome })
+})
+
+app.put('/api/profiles/:id', requireAdmin, async (req, res) => {
+  const id = String(req.params.id)
+  if (!(await getProfile(id))) {
+    res.status(404).json({ error: 'Perfil não encontrado' })
+    return
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>
+  const parsed = configPatchFrom(body)
+  if ('error' in parsed) {
+    res.status(400).json({ error: parsed.error })
+    return
+  }
+  // null em PUT remove o override (volta a herdar do Padrão)
+  const patch: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(parsed.patch)) {
+    patch[k] = v === null ? FieldValue.delete() : v
+  }
+  if ('nome' in body) {
+    const nome = strOrNull(body.nome)
+    if (!nome) {
+      res.status(400).json({ error: 'Nome do perfil obrigatório' })
+      return
+    }
+    patch.nome = nome
+  }
+  await putProfile(id, patch as Partial<ConfigProfile>)
+  res.json({ profile: await getProfile(id) })
+})
+
+app.delete('/api/profiles/:id', requireAdmin, async (req, res) => {
+  await deleteProfile(String(req.params.id))
+  res.json({ ok: true })
+})
+
+app.patch('/api/users/:uid', requireAdmin, async (req, res) => {
+  const uid = String(req.params.uid)
+  if (uid === userOf(req).uid) {
+    res.status(400).json({ error: 'Use outra conta admin para alterar seu próprio acesso' })
+    return
+  }
+  const target = await getUser(uid)
+  if (!target) {
+    res.status(404).json({ error: 'Usuário não encontrado' })
+    return
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>
+  const patch: Record<string, unknown> = {}
+  if ('active' in body) patch.active = Boolean(body.active)
+  if ('role' in body) {
+    if (body.role !== 'admin' && body.role !== 'user') {
+      res.status(400).json({ error: 'Papel inválido' })
+      return
+    }
+    patch.role = body.role
+  }
+  await putUser(uid, patch)
+  invalidateUser(uid)
+  res.json({ user: { ...target, ...patch } })
+})
+
 app.get('/api/status', async (_req, res) => {
   let gestaoClick = false
   try {
@@ -183,8 +352,9 @@ app.post('/api/sync', async (_req, res) => {
   }
 })
 
-app.get('/api/config', async (_req, res) => {
-  const config = await getConfig()
+app.get('/api/config', async (req, res) => {
+  const me = userOf(req)
+  const { base, config, perfil } = await resolveConfigFor(req)
   let refs
   try {
     refs = await referenceData()
@@ -192,30 +362,16 @@ app.get('/api/config', async (_req, res) => {
   } catch {
     refs = (await getCache('refs')) ?? { situacoes: [], formas_pagamento: [], lojas: [] }
   }
-  res.json({ config, refs })
+  res.json({ config, refs, perfil, ...(me.role === 'admin' ? { base } : {}) })
 })
 
-app.post('/api/config', async (req, res) => {
-  const body = (req.body ?? {}) as Record<string, unknown>
-  const patch: Record<string, unknown> = {}
-  for (const k of [
-    'loja_id',
-    'situacao_id',
-    'consumidor_cliente_id',
-    'termo_texto',
-    'nome_canal_venda',
-  ]) {
-    if (k in body) patch[k] = body[k]
+app.post('/api/config', requireAdmin, async (req, res) => {
+  const parsed = configPatchFrom(req.body)
+  if ('error' in parsed) {
+    res.status(400).json({ error: parsed.error })
+    return
   }
-  if ('catalog_item_ids' in body) {
-    if (!Array.isArray(body.catalog_item_ids) ||
-      !body.catalog_item_ids.every((id) => typeof id === 'string' && /^(produto:\d+:\d+|servico:\d+)$/.test(id))) {
-      res.status(400).json({ error: 'Seleção do catálogo inválida' })
-      return
-    }
-    patch.catalog_item_ids = [...new Set(body.catalog_item_ids)]
-  }
-  const config = await saveConfig(patch)
+  const config = await saveConfig(parsed.patch)
   res.json({ config })
 })
 
@@ -265,10 +421,19 @@ app.post('/api/sales', async (req, res) => {
     return
   }
 
-  await putSale(sale.client_uuid, { ...sale, status: 'processing', receivedAt: Date.now() })
+  const u = userOf(req)
+  const created_by = { uid: u.uid, email: u.email, nome: u.nome }
+  const { config: effectiveConfig } = await resolveConfigFor(req)
+  await putSale(sale.client_uuid, {
+    ...sale,
+    status: 'processing',
+    receivedAt: Date.now(),
+    created_by,
+    config_snapshot: effectiveConfig,
+  })
 
   try {
-    const result = await submitSaleToGestaoClick(sale)
+    const result = await submitSaleToGestaoClick(sale, effectiveConfig)
     await putSale(sale.client_uuid, {
       status: 'synced',
       gc_venda_id: result.venda_id,

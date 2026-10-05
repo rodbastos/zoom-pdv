@@ -63,7 +63,10 @@ export default function HistoryPage() {
                           {st.label}
                         </span>
                       </div>
-                      <div className="mt-1 text-xs text-slate-500">{fmtDateTime(s.createdAt)}</div>
+                      <div className="mt-1 text-xs text-slate-500">
+                        {fmtDateTime(s.createdAt)}
+                        {s.vendedor ? ` · ${s.vendedor}` : ''}
+                      </div>
                       <div className="mt-2 line-clamp-1 text-sm text-slate-300">
                         {s.itens.map((i) => `${i.quantidade}× ${i.nome}`).join(', ')}
                       </div>

@@ -1,5 +1,5 @@
 import { FieldValue, getFirestore } from 'firebase-admin/firestore'
-import type { AppConfig, SaleRecord, SaleStatus } from './types'
+import type { AppConfig, ConfigProfile, PdvUser, SaleRecord, SaleStatus } from './types'
 
 const db = () => getFirestore()
 
@@ -47,4 +47,58 @@ export async function listSalesByStatus(status: SaleStatus[]): Promise<SaleRecor
 export async function countPending(): Promise<number> {
   const snap = await db().collection('sales').where('status', '==', 'pending').count().get()
   return snap.data().count
+}
+
+export async function getUser(uid: string): Promise<PdvUser | null> {
+  const snap = await db().doc(`users/${uid}`).get()
+  return snap.exists ? ({ uid, ...(snap.data() as Omit<PdvUser, 'uid'>) } as PdvUser) : null
+}
+
+export async function putUser(uid: string, data: Partial<PdvUser>): Promise<void> {
+  const { uid: _omit, ...rest } = data
+  await db()
+    .doc(`users/${uid}`)
+    .set({ ...rest, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
+}
+
+export async function countUsers(): Promise<number> {
+  const snap = await db().collection('users').count().get()
+  return snap.data().count
+}
+
+export async function listUsers(): Promise<PdvUser[]> {
+  const snap = await db().collection('users').get()
+  return snap.docs
+    .map((d) => ({ uid: d.id, ...(d.data() as Omit<PdvUser, 'uid'>) }) as PdvUser)
+    .sort((a, b) => a.email.localeCompare(b.email))
+}
+
+export async function listProfiles(): Promise<ConfigProfile[]> {
+  const snap = await db().collection('profiles').get()
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<ConfigProfile, 'id'>) }) as ConfigProfile)
+    .sort((a, b) => a.nome.localeCompare(b.nome))
+}
+
+export async function getProfile(id: string): Promise<ConfigProfile | null> {
+  const snap = await db().doc(`profiles/${id}`).get()
+  return snap.exists ? ({ id, ...(snap.data() as Omit<ConfigProfile, 'id'>) } as ConfigProfile) : null
+}
+
+export async function createProfile(data: Omit<ConfigProfile, 'id'>): Promise<string> {
+  const ref = await db()
+    .collection('profiles')
+    .add({ ...data, updatedAt: FieldValue.serverTimestamp() })
+  return ref.id
+}
+
+export async function putProfile(id: string, data: Partial<ConfigProfile>): Promise<void> {
+  const { id: _omit, ...rest } = data
+  await db()
+    .doc(`profiles/${id}`)
+    .set({ ...rest, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
+}
+
+export async function deleteProfile(id: string): Promise<void> {
+  await db().doc(`profiles/${id}`).delete()
 }

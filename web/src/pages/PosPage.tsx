@@ -4,6 +4,7 @@ import { Check, Package, Search, ShoppingCart, Volume2, VolumeX } from 'lucide-r
 import CartPanel from '../components/CartPanel'
 import CheckoutModal from '../components/CheckoutModal'
 import PrintTermo from '../components/PrintTermo'
+import { useAuth } from '../auth'
 import { db } from '../db'
 import { brl } from '../format'
 import { cartTotals, useCart } from '../store'
@@ -116,6 +117,7 @@ export default function PosPage() {
       total: t,
       status: 'pending',
       tries: 0,
+      vendedor: useAuth.getState().profile?.nome ?? null,
     }
     await db.sales.put(sale)
     state.clear()

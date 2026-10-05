@@ -1,21 +1,44 @@
 import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { CheckCircle2, RefreshCw, Wifi, WifiOff, XCircle } from 'lucide-react'
+import { CheckCircle2, Lock, Plus, RefreshCw, Trash2, Wifi, WifiOff, XCircle } from 'lucide-react'
 import { apiFetch } from '../api'
+import { useAuth } from '../auth'
+import UsersSection from '../components/UsersSection'
 import { db } from '../db'
 import { useOnline } from '../hooks'
 import { getStatus, refreshCatalog, refreshConfig } from '../sync'
-import type { AppConfig, Product, Refs, StatusResponse } from '../types'
+import type { AppConfig, ConfigProfile, Product, Refs, StatusResponse } from '../types'
+
+const pickConfigFields = (p: Partial<AppConfig> | undefined): AppConfig => ({
+  loja_id: p?.loja_id ?? null,
+  situacao_id: p?.situacao_id ?? null,
+  consumidor_cliente_id: p?.consumidor_cliente_id ?? null,
+  termo_texto: p?.termo_texto,
+  nome_canal_venda: p?.nome_canal_venda,
+  catalog_item_ids: p?.catalog_item_ids,
+})
 
 export default function SettingsPage() {
   const online = useOnline()
-  const [pdvKey, setPdvKey] = useState(() => localStorage.getItem('pdv_api_key') ?? '')
+  const profile = useAuth((s) => s.profile)
+  const saveSettings = useAuth((s) => s.saveSettings)
+  const isAdmin = profile?.role === 'admin'
   const [status, setStatus] = useState<StatusResponse | null>(null)
   const [statusErr, setStatusErr] = useState<string | null>(null)
   const [syncMsg, setSyncMsg] = useState<string | null>(null)
   const [syncing, setSyncing] = useState(false)
-  const [cfg, setCfg] = useState<AppConfig>({})
+  const [effConfig, setEffConfig] = useState<AppConfig>({})
+  const [perfilAtivo, setPerfilAtivo] = useState<{ id: string; nome: string } | null>(null)
+  const [profiles, setProfiles] = useState<ConfigProfile[]>([])
+  const [perfilMsg, setPerfilMsg] = useState<string | null>(null)
+  const [savingPerfil, setSavingPerfil] = useState(false)
   const [refs, setRefs] = useState<Refs | null>(null)
+
+  const [editTarget, setEditTarget] = useState('')
+  const [baseCfg, setBaseCfg] = useState<AppConfig>({})
+  const [editCfg, setEditCfg] = useState<AppConfig>({})
+  const [profileNome, setProfileNome] = useState('')
+  const [newProfileNome, setNewProfileNome] = useState('')
   const [savingCfg, setSavingCfg] = useState(false)
   const [cfgMsg, setCfgMsg] = useState<string | null>(null)
   const [catalogSearch, setCatalogSearch] = useState('')
@@ -30,10 +53,94 @@ export default function SettingsPage() {
   const products = useLiveQuery(() => db.products.toArray(), []) ?? []
   const defaultSelection = products.filter((p) => p.tipo === 'servico' && p.valor_venda > 0)
     .map((p) => p.catalog_key).filter((key): key is string => Boolean(key))
-  const selected = selection ?? cfg.catalog_item_ids ?? defaultSelection
+  const mySelected = effConfig.catalog_item_ids ?? defaultSelection
+  const selected =
+    selection ??
+    editCfg.catalog_item_ids ??
+    (editTarget !== '' ? baseCfg.catalog_item_ids : undefined) ??
+    defaultSelection
   const visible = products.filter((p) => (p.tipo ?? 'produto') === catalogType &&
     `${p.nome} ${p.codigo ?? ''}`.toLocaleLowerCase('pt-BR').includes(catalogSearch.trim().toLocaleLowerCase('pt-BR')))
-  const productCount = products.filter((p) => selected.includes(p.catalog_key ?? '')).length
+  const productCount = products.filter((p) => mySelected.includes(p.catalog_key ?? '')).length
+  const targetNome = editTarget === '' ? 'Padrão' : profileNome
+
+  const applyConfigResponse = (d: { config: AppConfig; refs: Refs; perfil: { id: string; nome: string } | null; base?: AppConfig }) => {
+    setEffConfig(d.config ?? {})
+    setRefs(d.refs)
+    setPerfilAtivo(d.perfil ?? null)
+    if (d.base) {
+      setBaseCfg(d.base)
+      if (editTarget === '') setEditCfg(pickConfigFields(d.base))
+    }
+    setSelection(null)
+  }
+
+  useEffect(() => {
+    refreshConfig()
+      .then(applyConfigResponse)
+      .catch(async () => {
+        const cachedCfg = await db.meta.get('config')
+        const cachedRefs = await db.meta.get('refs')
+        const cfg = (cachedCfg?.value as AppConfig) ?? {}
+        setEffConfig(cfg)
+        setEditCfg(cfg)
+        setSelection(null)
+        setRefs((cachedRefs?.value as Refs) ?? null)
+      })
+    apiFetch<{ profiles: ConfigProfile[] }>('/api/profiles')
+      .then((r) => setProfiles(r.profiles))
+      .catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const pickTarget = (t: string) => {
+    setEditTarget(t)
+    setSelection(null)
+    setCfgMsg(null)
+    setCatalogMsg(null)
+    const p = profiles.find((x) => x.id === t)
+    setEditCfg(t === '' ? pickConfigFields(baseCfg) : pickConfigFields(p))
+    setProfileNome(t === '' ? '' : (p?.nome ?? ''))
+  }
+
+  const choosePerfil = async (id: string) => {
+    setSavingPerfil(true)
+    setPerfilMsg(null)
+    try {
+      await saveSettings({ perfil_id: id || null })
+      applyConfigResponse(await refreshConfig())
+      setPerfilMsg('Perfil atualizado — catálogo e vendas desta conta usarão essa configuração.')
+    } catch (e) {
+      setPerfilMsg(`Falha: ${e instanceof Error ? e.message : 'erro desconhecido'}`)
+    } finally {
+      setSavingPerfil(false)
+    }
+  }
+
+  const saveTarget = async (patch: Partial<AppConfig>, nome?: string) => {
+    if (editTarget === '') {
+      const res = await apiFetch<{ config: AppConfig }>('/api/config', {
+        method: 'POST',
+        body: JSON.stringify(patch),
+      })
+      setBaseCfg(res.config)
+      setEditCfg(pickConfigFields(res.config))
+    } else {
+      const res = await apiFetch<{ profile: ConfigProfile }>(`/api/profiles/${editTarget}`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...patch, ...(nome != null ? { nome } : {}) }),
+      })
+      setProfiles((ps) =>
+        [...ps.map((p) => (p.id === editTarget ? res.profile : p))].sort((a, b) =>
+          a.nome.localeCompare(b.nome),
+        ),
+      )
+      setEditCfg(pickConfigFields(res.profile))
+      setProfileNome(res.profile.nome)
+    }
+    setSelection(null)
+    applyConfigResponse(await refreshConfig())
+  }
 
   const toggleItem = (product: Product) => {
     if (!product.catalog_key) return
@@ -46,14 +153,8 @@ export default function SettingsPage() {
     setCatalogSaving(true)
     setCatalogMsg(null)
     try {
-      const res = await apiFetch<{ config: AppConfig }>('/api/config', {
-        method: 'POST',
-        body: JSON.stringify({ catalog_item_ids: selected }),
-      })
-      setCfg(res.config)
-      setSelection(null)
-      await db.meta.put({ key: 'config', value: res.config })
-      setCatalogMsg('Seleção salva para todos os dispositivos. Sincronize os demais dispositivos para atualizar.')
+      await saveTarget({ catalog_item_ids: selected })
+      setCatalogMsg(`Seleção salva em “${targetNome}”.`)
     } catch (e) {
       setCatalogMsg(`Falha: ${e instanceof Error ? e.message : 'erro desconhecido'}`)
     } finally {
@@ -61,25 +162,61 @@ export default function SettingsPage() {
     }
   }
 
-  useEffect(() => {
-    refreshConfig()
-      .then((d) => {
-        setCfg(d.config ?? {})
-        setSelection(null)
-        setRefs(d.refs)
-      })
-      .catch(async () => {
-        const cachedCfg = await db.meta.get('config')
-        const cachedRefs = await db.meta.get('refs')
-        setCfg((cachedCfg?.value as AppConfig) ?? {})
-        setSelection(null)
-        setRefs((cachedRefs?.value as Refs) ?? null)
-      })
-  }, [])
+  const saveConfig = async () => {
+    setSavingCfg(true)
+    setCfgMsg(null)
+    try {
+      await saveTarget(
+        {
+          loja_id: editCfg.loja_id,
+          situacao_id: editCfg.situacao_id,
+          consumidor_cliente_id: editCfg.consumidor_cliente_id,
+          termo_texto: editCfg.termo_texto,
+          nome_canal_venda: editCfg.nome_canal_venda,
+        },
+        editTarget !== '' ? profileNome : undefined,
+      )
+      setCfgMsg(`Configurações salvas em “${targetNome}”.`)
+    } catch (e) {
+      setCfgMsg(`Falha: ${e instanceof Error ? e.message : 'erro desconhecido'}`)
+    } finally {
+      setSavingCfg(false)
+    }
+  }
 
-  const saveKey = (v: string) => {
-    setPdvKey(v)
-    localStorage.setItem('pdv_api_key', v)
+  const createProfile = async () => {
+    const nome = newProfileNome.trim()
+    if (!nome) return
+    setCfgMsg(null)
+    try {
+      const res = await apiFetch<{ id: string }>('/api/profiles', {
+        method: 'POST',
+        body: JSON.stringify({
+          nome,
+          ...pickConfigFields(editCfg),
+          catalog_item_ids: selected,
+        }),
+      })
+      const r = await apiFetch<{ profiles: ConfigProfile[] }>('/api/profiles')
+      setProfiles(r.profiles)
+      setNewProfileNome('')
+      pickTarget(res.id)
+      setCfgMsg(`Perfil “${nome}” criado a partir de “${targetNome}”.`)
+    } catch (e) {
+      setCfgMsg(`Falha: ${e instanceof Error ? e.message : 'erro desconhecido'}`)
+    }
+  }
+
+  const removeProfile = async () => {
+    if (!editTarget) return
+    if (!window.confirm(`Excluir o perfil “${profileNome}”? Usuários que o usam voltam para o Padrão.`)) return
+    try {
+      await apiFetch(`/api/profiles/${editTarget}`, { method: 'DELETE' })
+      setProfiles((ps) => ps.filter((p) => p.id !== editTarget))
+      pickTarget('')
+    } catch (e) {
+      setCfgMsg(`Falha: ${e instanceof Error ? e.message : 'erro desconhecido'}`)
+    }
   }
 
   const testConnection = async () => {
@@ -97,9 +234,7 @@ export default function SettingsPage() {
     setSyncMsg(null)
     try {
       const cat = await refreshCatalog()
-      const cfgRes = await refreshConfig()
-      setCfg(cfgRes.config ?? {})
-      setRefs(cfgRes.refs)
+      applyConfigResponse(await refreshConfig())
       setSyncMsg(`${cat.products.length} itens sincronizados (${cat.source === 'live' ? 'GestãoClick' : 'cache do servidor'}).`)
     } catch (e) {
       setSyncMsg(`Falha: ${e instanceof Error ? e.message : 'erro desconhecido'}`)
@@ -108,31 +243,8 @@ export default function SettingsPage() {
     }
   }
 
-  const saveConfig = async () => {
-    setSavingCfg(true)
-    setCfgMsg(null)
-    try {
-      const res = await apiFetch<{ config: AppConfig }>('/api/config', {
-        method: 'POST',
-        body: JSON.stringify({
-          loja_id: cfg.loja_id,
-          situacao_id: cfg.situacao_id,
-          consumidor_cliente_id: cfg.consumidor_cliente_id,
-          termo_texto: cfg.termo_texto,
-          nome_canal_venda: cfg.nome_canal_venda,
-        }),
-      })
-      setCfg(res.config)
-      await db.meta.put({ key: 'config', value: res.config })
-      setCfgMsg('Configurações salvas.')
-    } catch (e) {
-      setCfgMsg(`Falha: ${e instanceof Error ? e.message : 'erro desconhecido'}`)
-    } finally {
-      setSavingCfg(false)
-    }
-  }
-
   const numOrNull = (v: string) => (v === '' ? null : Number(v))
+  const emptyOption = editTarget !== '' ? 'Herdar do Padrão' : 'Padrão'
 
   return (
     <div className="h-full overflow-y-auto p-4">
@@ -140,18 +252,22 @@ export default function SettingsPage() {
         <h1 className="text-lg font-bold">Configurações</h1>
 
         <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-          <h2 className="mb-3 font-semibold">Acesso ao servidor</h2>
-          <label className="mb-1 block text-xs text-slate-400">
-            Chave do PDV (PDV_API_KEY configurada na Function)
-          </label>
-          <div className="flex gap-2">
-            <input
-              type="password"
-              value={pdvKey}
-              onChange={(e) => saveKey(e.target.value)}
-              placeholder="Deixe vazio se o servidor não exigir chave"
-              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm outline-none focus:border-brand-500"
-            />
+          <h2 className="mb-3 font-semibold">Conta e conexão</h2>
+          <div className="flex items-center gap-3">
+            {profile?.foto ? (
+              <img src={profile.foto} alt="" className="h-10 w-10 rounded-full" referrerPolicy="no-referrer" />
+            ) : (
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-brand-500/20 text-sm font-bold text-brand-400">
+                {(profile?.nome ?? profile?.email ?? '?').slice(0, 1).toUpperCase()}
+              </span>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-medium">{profile?.nome ?? '—'}</div>
+              <div className="truncate text-xs text-slate-500">{profile?.email}</div>
+            </div>
+            <span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${isAdmin ? 'bg-brand-500/15 text-brand-400' : 'bg-slate-800 text-slate-400'}`}>
+              {isAdmin ? 'admin' : 'user'}
+            </span>
             <button
               onClick={testConnection}
               disabled={!online}
@@ -181,10 +297,40 @@ export default function SettingsPage() {
         </section>
 
         <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
+          <h2 className="font-semibold">Perfil do PDV</h2>
+          <p className="mt-1 text-xs text-slate-400">
+            Cada perfil junta loja, situação da venda, termo e seleção de itens. Escolha qual esta
+            conta usa — vendas e catálogo seguem o perfil escolhido.
+          </p>
+          <div className="mt-3 flex items-center gap-2">
+            <select
+              value={profile?.settings?.perfil_id ?? ''}
+              onChange={(e) => void choosePerfil(e.target.value)}
+              disabled={savingPerfil || !online}
+              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm outline-none focus:border-brand-500 disabled:opacity-50"
+            >
+              <option value="">Padrão (configuração global)</option>
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.nome}
+                </option>
+              ))}
+            </select>
+          </div>
+          {perfilMsg && <p className="mt-2 text-sm text-slate-300">{perfilMsg}</p>}
+          {profiles.length === 0 && (
+            <p className="mt-2 text-xs text-slate-500">
+              Nenhum perfil criado ainda — um administrador pode criar abaixo.
+            </p>
+          )}
+        </section>
+
+        <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
           <h2 className="mb-3 font-semibold">Catálogo</h2>
           <div className="flex items-center justify-between gap-3">
             <div className="text-sm text-slate-400">
               {productCount} item(ns) do Horto selecionado(s) neste dispositivo
+              {perfilAtivo && <> · perfil “{perfilAtivo.nome}”</>}
               {catalogMeta?.updatedAt && (
                 <>
                   <br />
@@ -205,10 +351,73 @@ export default function SettingsPage() {
           {syncMsg && <div className="mt-3 text-sm text-slate-300">{syncMsg}</div>}
         </section>
 
+        {isAdmin && (
+        <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
+          <h2 className="font-semibold">Perfis de configuração</h2>
+          <p className="mt-1 text-xs text-slate-400">
+            As seções abaixo editam o perfil selecionado. Num perfil, campos vazios herdam o valor do
+            Padrão.
+          </p>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <select
+              value={editTarget}
+              onChange={(e) => pickTarget(e.target.value)}
+              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm outline-none focus:border-brand-500"
+            >
+              <option value="">Padrão (global)</option>
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.nome}
+                </option>
+              ))}
+            </select>
+            {editTarget !== '' && (
+              <button
+                onClick={removeProfile}
+                disabled={!online}
+                className="flex items-center gap-1.5 rounded-xl bg-red-500/10 px-3 py-2.5 text-xs font-semibold text-red-400 hover:bg-red-500/20 disabled:opacity-50"
+              >
+                <Trash2 size={14} /> Excluir
+              </button>
+            )}
+          </div>
+          {editTarget !== '' && (
+            <div className="mt-3">
+              <label className="mb-1 block text-xs text-slate-400">Nome do perfil</label>
+              <input
+                value={profileNome}
+                onChange={(e) => setProfileNome(e.target.value)}
+                className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm outline-none focus:border-brand-500"
+              />
+            </div>
+          )}
+          <div className="mt-3 flex gap-2">
+            <input
+              value={newProfileNome}
+              onChange={(e) => setNewProfileNome(e.target.value)}
+              placeholder="Nome do novo perfil (ex.: Loja Horto, Quiosque)…"
+              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm outline-none focus:border-brand-500"
+            />
+            <button
+              onClick={createProfile}
+              disabled={!newProfileNome.trim() || !online}
+              className="flex items-center gap-1.5 rounded-xl bg-slate-800 px-4 py-2.5 text-sm font-semibold hover:bg-slate-700 disabled:opacity-50"
+            >
+              <Plus size={15} /> Criar
+            </button>
+          </div>
+          <p className="mt-2 text-xs text-slate-500">
+            Criar copia os valores e a seleção atualmente exibidos (“{targetNome}”).
+          </p>
+        </section>
+        )}
+
+        {isAdmin && (
         <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
           <h2 className="font-semibold">Itens à venda no Horto</h2>
           <p className="mt-1 text-xs text-slate-400">
-            Serviços com preço são sugeridos inicialmente. Escolha os itens que devem aparecer no PDV; a seleção fica salva para todos os dispositivos.
+            Salvos em “{targetNome}”. Serviços com preço são sugeridos inicialmente; num perfil,
+            sem seleção salva o perfil herda a do Padrão.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             {(['servico', 'produto'] as const).map((type) => (
@@ -250,22 +459,25 @@ export default function SettingsPage() {
             disabled={catalogSaving || !online}
             className="mt-3 rounded-xl bg-brand-500 px-4 py-2.5 text-sm font-bold text-brand-ink hover:bg-brand-hover disabled:opacity-50"
           >
-            {catalogSaving ? 'Salvando…' : `Salvar seleção (${selected.length})`}
+            {catalogSaving ? 'Salvando…' : `Salvar seleção (${selected.length}) em “${targetNome}”`}
           </button>
           {catalogMsg && <p className="mt-2 text-sm text-slate-300">{catalogMsg}</p>}
         </section>
+        )}
 
+        {isAdmin && (
         <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-          <h2 className="mb-3 font-semibold">GestãoClick</h2>
+          <h2 className="mb-1 font-semibold">GestãoClick</h2>
+          <p className="mb-3 text-xs text-slate-400">Salvos em “{targetNome}”.</p>
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs text-slate-400">Loja</label>
               <select
-                value={cfg.loja_id ?? ''}
-                onChange={(e) => setCfg({ ...cfg, loja_id: numOrNull(e.target.value) })}
+                value={editCfg.loja_id ?? ''}
+                onChange={(e) => setEditCfg({ ...editCfg, loja_id: numOrNull(e.target.value) })}
                 className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm outline-none focus:border-brand-500"
               >
-                <option value="">Padrão</option>
+                <option value="">{emptyOption}</option>
                 {refs?.lojas.map((l) => (
                   <option key={l.id} value={l.id}>
                     {l.nome}
@@ -276,11 +488,11 @@ export default function SettingsPage() {
             <div>
               <label className="mb-1 block text-xs text-slate-400">Situação da venda</label>
               <select
-                value={cfg.situacao_id ?? ''}
-                onChange={(e) => setCfg({ ...cfg, situacao_id: numOrNull(e.target.value) })}
+                value={editCfg.situacao_id ?? ''}
+                onChange={(e) => setEditCfg({ ...editCfg, situacao_id: numOrNull(e.target.value) })}
                 className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm outline-none focus:border-brand-500"
               >
-                <option value="">Padrão</option>
+                <option value="">{emptyOption}</option>
                 {refs?.situacoes.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.nome}
@@ -292,12 +504,12 @@ export default function SettingsPage() {
           <div className="mt-3">
             <label className="mb-1 block text-xs text-slate-400">
               ID do cliente “Consumidor”{' '}
-              {cfg.consumidor_cliente_id ? `(atual: ${cfg.consumidor_cliente_id})` : '(criado automaticamente na 1ª venda)'}
+              {editCfg.consumidor_cliente_id ? `(atual: ${editCfg.consumidor_cliente_id})` : '(criado automaticamente na 1ª venda)'}
             </label>
             <input
               type="number"
-              value={cfg.consumidor_cliente_id ?? ''}
-              onChange={(e) => setCfg({ ...cfg, consumidor_cliente_id: numOrNull(e.target.value) })}
+              value={editCfg.consumidor_cliente_id ?? ''}
+              onChange={(e) => setEditCfg({ ...editCfg, consumidor_cliente_id: numOrNull(e.target.value) })}
               placeholder="Deixe vazio para criar automaticamente"
               className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm outline-none focus:border-brand-500"
             />
@@ -305,10 +517,14 @@ export default function SettingsPage() {
           <div className="mt-3">
             <label className="mb-1 block text-xs text-slate-400">Texto do termo de consentimento</label>
             <textarea
-              value={cfg.termo_texto ?? ''}
-              onChange={(e) => setCfg({ ...cfg, termo_texto: e.target.value })}
+              value={editCfg.termo_texto ?? ''}
+              onChange={(e) => setEditCfg({ ...editCfg, termo_texto: e.target.value })}
               rows={7}
-              placeholder="Texto impresso no termo que o cliente assina…"
+              placeholder={
+                editTarget !== ''
+                  ? 'Vazio = herda o texto do Padrão'
+                  : 'Texto impresso no termo que o cliente assina…'
+              }
               className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm outline-none focus:border-brand-500"
             />
           </div>
@@ -323,6 +539,15 @@ export default function SettingsPage() {
             {cfgMsg && <span className="text-sm text-slate-300">{cfgMsg}</span>}
           </div>
         </section>
+        )}
+
+        {!isAdmin && (
+          <p className="flex items-center gap-1.5 px-1 text-xs text-slate-500">
+            <Lock size={12} /> Perfis, integrações e usuários: somente administradores.
+          </p>
+        )}
+
+        {isAdmin && <UsersSection />}
       </div>
     </div>
   )

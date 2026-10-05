@@ -6,7 +6,8 @@ PWA de PDV **offline-first** integrado ao ERP **GestãoClick**, para venda de pr
 - **Sem NF-e e sem maquininha:** registra venda + forma de pagamento no GestãoClick.
 - **Impressão:** termo de consentimento em A4 via `window.print()` (qualquer impressora instalada).
 - **Sem dados do cliente:** vendas usam um cliente genérico "Consumidor" resolvido automaticamente.
-- **Aparência:** tema claro por padrão; botão de sol/lua no cabeçalho alterna o tema escuro e salva a escolha neste dispositivo.
+- **Acesso:** login com conta Google (Firebase Auth). O primeiro usuário a entrar vira **admin**; os demais ficam pendentes até um admin aprovar em Config → Usuários. Single-tenant: só a Zoom Aventura Horto.
+- **Aparência:** tema claro por padrão; botão de sol/lua no cabeçalho alterna o tema escuro e salva a escolha na conta do usuário (perfil em `users/{uid}.settings`).
 
 ## Arquitetura
 
@@ -15,7 +16,8 @@ Tablet/PC (PWA — React+Vite, IndexedDB)
    └─ HTTPS → Firebase Hosting (zoom-aventura.web.app)
         └─ rewrite /api/** → Cloud Function (Node, Express)
              ├─ proxy autenticado → api.gestaoclick.com
-             ├─ Firestore: sales (auditoria + dedupe), cache (catálogo), config
+             ├─ verifica ID token do Firebase Auth (Bearer) + papel do usuário
+             ├─ Firestore: sales (auditoria + dedupe), cache (catálogo), config, users
              └─ job agendado (15 min) reenvia vendas pendentes
 ```
 
@@ -33,18 +35,40 @@ Tablet/PC (PWA — React+Vite, IndexedDB)
 ```
 GC_ACCESS_TOKEN=...       # ERP > Meus aplicativos > API > Token
 GC_SECRET_TOKEN=...
-PDV_API_KEY=...           # segredo compartilhado (header X-PDV-Key)
 ```
 
-`web/.env`: `VITE_API_URL` (vazio em produção; `https://zoom-aventura.web.app` para dev local sem emulador) e `VITE_PDV_KEY` (mesma da function, embutida no build — opcional, o operador também pode digitar em Config).
+`web/.env`: `VITE_API_URL` (vazio em produção; `https://zoom-aventura.web.app` para dev local sem emulador) e as chaves públicas do app web Firebase (`VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID` — obtidas com `firebase apps:sdkconfig`).
 
-### 2. Plano Blaze
+### 2. Firebase Authentication
+
+Ative o provedor **Google** em
+https://console.firebase.google.com/project/zoom-aventura/authentication/providers
+(`zoom-aventura.web.app` e `localhost` já são domínios autorizados por padrão).
+
+O app exige `Authorization: Bearer <idToken>` em toda rota `/api/*`. A Function
+cria automaticamente o doc `users/{uid}` no primeiro login: o **primeiro usuário
+vira `admin`** e os próximos entram como `user` **inativo** até aprovação em
+Config → Usuários. `admin` gerencia usuários e as configurações compartilhadas;
+preferências por usuário ficam em `users/{uid}.settings` (`PUT /api/me/settings`).
+
+### Perfis de configuração
+
+`config/app` é o perfil **Padrão** (global). Admins podem criar perfis nomeados em
+`profiles/{id}` (Config → Perfis de configuração) com loja, situação, termo,
+canal de venda e seleção de itens próprios — campo vazio no perfil **herda o
+Padrão**. Cada usuário escolhe seu perfil em Config → Perfil do PDV
+(`users/{uid}.settings.perfil_id`), útil para PDVs/pontos de venda diferentes.
+A venda grava um snapshot do config efetivo (`sales/{uuid}.config_snapshot`),
+então o reenvio agendado usa a loja/situação do perfil que vendeu. Excluir um
+perfil faz os usuários que o usam voltarem ao Padrão.
+
+### 3. Plano Blaze
 
 Cloud Functions exige plano **Blaze** no projeto `zoom-aventura`:
 https://console.firebase.google.com/project/zoom-aventura/usage/details
 (custo efetivo ~zero nessa escala; pede cartão apenas como garantia)
 
-### 3. Deploy
+### 4. Deploy
 
 ```bash
 firebase login            # se necessário
@@ -64,17 +88,20 @@ Builds: `npm run build` (raiz) compila `web/` e `functions/`.
 
 ## Como funciona o offline
 
-- **Catálogo:** `/api/catalog` busca produtos, variações e serviços com preço no GestãoClick, grava cache no Firestore e devolve ao PWA, que grava em Dexie. Em Config, selecione os itens vendidos no Horto e salve a lista compartilhada; sem seleção salva, o PDV sugere serviços com preço e oculta produtos físicos. Se o GestãoClick estiver fora, a Function devolve o último cache; se o dispositivo estiver sem rede, usa o Dexie.
+- **Catálogo:** `/api/catalog` busca produtos, variações e serviços com preço no GestãoClick, grava cache no Firestore e devolve ao PWA, que grava em Dexie. Em Config, selecione os itens vendidos no Horto e salve a lista no perfil desejado; sem seleção salva, o PDV sugere serviços com preço e oculta produtos físicos. Se o GestãoClick estiver fora, a Function devolve o último cache; se o dispositivo estiver sem rede, usa o Dexie.
 - **Venda:** sempre gravada primeiro no IndexedDB (`status: pending`). O sync engine (evento `online` + intervalo 30s) envia para `/api/sales` com `client_uuid` — a Function deduplica por esse uuid, cria a venda no GestãoClick e registra auditoria em `sales/{uuid}`.
 - **GestãoClick fora:** a Function aceita a venda como `pending` no Firestore e o job `retryPending` reenvia a cada 15 min — o dispositivo marca `server_pending` e não retenta.
 - **Impressão:** 100% local, funciona offline.
 
 ## Configuração inicial no app (tela Config)
 
-1. Conferir **Situação da venda** (auto-detecta "Concretizada"; ajustável).
-2. Conferir **Loja** (se não configurada, a Function usa automaticamente a loja Zoom Aventura Horto).
-3. Editar o **texto do termo de consentimento** (revisão jurídica recomendada).
-4. **Sincronizar** o catálogo e selecionar os serviços e produtos vendidos no Horto; **Salvar seleção** compartilha o filtro com os demais dispositivos.
+1. Entrar com a conta Google do responsável — o primeiro login vira **admin**.
+2. Conferir **Situação da venda** (auto-detecta "Concretizada"; ajustável).
+3. Conferir **Loja** (se não configurada, a Function usa automaticamente a loja Zoom Aventura Horto).
+4. Editar o **texto do termo de consentimento** (revisão jurídica recomendada).
+5. **Sincronizar** o catálogo e selecionar os serviços e produtos vendidos no Horto; **Salvar seleção** grava no perfil em edição (Padrão ou nomeado).
+6. Opcional: criar **perfis de configuração** por ponto de venda (ex.: "Loja Horto", "Quiosque") e orientar cada operador a escolher o seu em **Perfil do PDV**.
+7. Em **Usuários**, aprovar as contas dos demais operadores conforme entrarem pela primeira vez.
 
 ## API GestãoClick (notas)
 
@@ -88,5 +115,6 @@ Builds: `npm run build` (raiz) compila `web/` e `functions/`.
 ## Limitações conhecidas
 
 - Vendas offline simultâneas em 2+ dispositivos podem exceder estoque (o GestãoClick valida na sincronização).
-- `PDV_API_KEY` é um segredo compartilhado simples — para proteção real contra abuso, ative **Firebase App Check**.
+- O primeiro login exige internet; depois a sessão persiste e o PDV segue operando offline.
+- Para proteção extra contra abuso da API, ative **Firebase App Check**.
 - O logo do cabeçalho, o favicon e os ícones instaláveis do PWA usam `web/public/zoom.png`.

@@ -74,8 +74,9 @@ async function ensureSituacao(config: AppConfig): Promise<number | null> {
 
 export async function submitSaleToGestaoClick(
   sale: SaleIn,
+  configOverride?: AppConfig,
 ): Promise<{ venda_id: number; codigo?: string; warnings: string[] }> {
-  const config = await getConfig()
+  const config = configOverride ?? (await getConfig())
   const warnings: string[] = []
 
   let clienteId: number | null = null
@@ -161,7 +162,7 @@ export async function retryPendingSales(): Promise<{ retried: number; synced: nu
   let synced = 0
   for (const sale of pendings) {
     try {
-      const res = await submitSaleToGestaoClick(sale)
+      const res = await submitSaleToGestaoClick(sale, sale.config_snapshot)
       await putSale(sale.client_uuid, {
         status: 'synced',
         gc_venda_id: res.venda_id,

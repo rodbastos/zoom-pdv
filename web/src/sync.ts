@@ -99,11 +99,19 @@ export async function refreshCatalog(): Promise<CatalogResponse> {
   return data
 }
 
-export async function refreshConfig(): Promise<{ config: AppConfig; refs: Refs }> {
-  const data = await apiFetch<{ config: AppConfig; refs: Refs }>('/api/config')
+export interface ConfigResponse {
+  config: AppConfig
+  refs: Refs
+  perfil: { id: string; nome: string } | null
+  base?: AppConfig
+}
+
+export async function refreshConfig(): Promise<ConfigResponse> {
+  const data = await apiFetch<ConfigResponse>('/api/config')
   await db.meta.bulkPut([
     { key: 'config', value: data.config },
     { key: 'refs', value: data.refs },
+    { key: 'perfil', value: data.perfil },
   ])
   return data
 }
