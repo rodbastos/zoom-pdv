@@ -1,0 +1,14 @@
+{
+  "name": "zoom-pdv",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PDV offline-first (PWA) da Zoom Aventura Horto integrado ao GestãoClick",
+  "scripts": {
+    "dev": "npm run dev:web",
+    "dev:web": "npm --prefix web run dev",
+    "dev:functions": "npm --prefix functions run watch",
+    "emulators": "firebase emulators:start",
+    "build": "npm --prefix web run build && npm --prefix functions run build",
+    "deploy": "npm run build && firebase deploy"
+  }
+}

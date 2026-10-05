@@ -1,0 +1,104 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-brand-400: #984009;
+  --color-brand-500: #f58220;
+  --color-brand-600: #d96b12;
+  --color-brand-hover: #e67211;
+  --color-brand-ink: #1b100b;
+  --color-slate-100: #2b1a10;
+  --color-slate-200: #3b2518;
+  --color-slate-300: #4e3425;
+  --color-slate-400: #674730;
+  --color-slate-500: #795a43;
+  --color-slate-600: #92745d;
+  --color-slate-700: #e6d2bc;
+  --color-slate-800: #f5e9d8;
+  --color-slate-900: #fffdf9;
+  --color-slate-950: #fff8ef;
+}
+
+.theme-dark {
+  --color-brand-400: #ff9a35;
+  --color-brand-hover: #ff9a35;
+  --color-slate-100: #fff7ed;
+  --color-slate-200: #f4e6d5;
+  --color-slate-300: #ddc9b3;
+  --color-slate-400: #baa18a;
+  --color-slate-500: #977c67;
+  --color-slate-600: #6f5746;
+  --color-slate-700: #594331;
+  --color-slate-800: #422c1d;
+  --color-slate-900: #2c1b12;
+  --color-slate-950: #1b100b;
+  color-scheme: dark;
+}
+
+.app-shell {
+  color-scheme: light;
+}
+
+.app-shell:not(.theme-dark) {
+  --color-amber-300: #864700;
+  --color-amber-400: #93500b;
+  --color-red-400: #b42318;
+  --color-sky-400: #075985;
+}
+
+.theme-dark.app-shell {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@keyframes cart-added-pop {
+  from { opacity: 0; transform: scale(0.8); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes cart-added-slide {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes cart-added-bounce {
+  50% { transform: translateY(-4px) scale(1.18); }
+}
+
+.cart-added-badge { animation: cart-added-pop 0.25s ease-out both; }
+.cart-added-toast { animation: cart-added-slide 0.25s ease-out both; }
+.cart-added-bounce { animation: cart-added-bounce 0.3s ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cart-added-badge, .cart-added-toast, .cart-added-bounce { animation: none; }
+}
+
+.print-termo {
+  display: none;
+}
+
+@media print {
+  .app-shell {
+    display: none !important;
+  }
+
+  .print-termo {
+    display: block !important;
+    background: #fff;
+    color: #000;
+  }
+
+  @page {
+    size: A4;
+    margin: 16mm;
+  }
+}

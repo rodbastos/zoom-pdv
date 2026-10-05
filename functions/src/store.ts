@@ -1,0 +1,50 @@
+import { FieldValue, getFirestore } from 'firebase-admin/firestore'
+import type { AppConfig, SaleRecord, SaleStatus } from './types'
+
+const db = () => getFirestore()
+
+export async function getConfig(): Promise<AppConfig> {
+  const snap = await db().doc('config/app').get()
+  return (snap.exists ? (snap.data() as AppConfig) : {}) ?? {}
+}
+
+export async function saveConfig(patch: Partial<AppConfig>): Promise<AppConfig> {
+  await db()
+    .doc('config/app')
+    .set({ ...patch, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
+  return getConfig()
+}
+
+export async function getCache<T>(key: string): Promise<T | null> {
+  const snap = await db().doc(`cache/${key}`).get()
+  if (!snap.exists) return null
+  const data = snap.data() as { payload?: T }
+  return data?.payload ?? null
+}
+
+export async function setCache(key: string, payload: unknown): Promise<void> {
+  await db()
+    .doc(`cache/${key}`)
+    .set({ payload, updatedAt: FieldValue.serverTimestamp() })
+}
+
+export async function getSale(uuid: string): Promise<SaleRecord | null> {
+  const snap = await db().doc(`sales/${uuid}`).get()
+  return snap.exists ? (snap.data() as SaleRecord) : null
+}
+
+export async function putSale(uuid: string, data: Partial<SaleRecord>): Promise<void> {
+  await db()
+    .doc(`sales/${uuid}`)
+    .set({ ...data, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
+}
+
+export async function listSalesByStatus(status: SaleStatus[]): Promise<SaleRecord[]> {
+  const snap = await db().collection('sales').where('status', 'in', status).get()
+  return snap.docs.map((d) => d.data() as SaleRecord)
+}
+
+export async function countPending(): Promise<number> {
+  const snap = await db().collection('sales').where('status', '==', 'pending').count().get()
+  return snap.data().count
+}

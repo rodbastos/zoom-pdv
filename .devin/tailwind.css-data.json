@@ -1,0 +1,9 @@
+{
+  "version": 1.1,
+  "atDirectives": [
+    {
+      "name": "@theme",
+      "description": "Diretiva do Tailwind CSS 4 para definir tokens de tema."
+    }
+  ]
+}
