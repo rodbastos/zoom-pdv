@@ -4,6 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { History, LogOut, Moon, Settings, ShoppingCart, Sun, Wifi, WifiOff } from 'lucide-react'
 import { initAuth, useAuth } from './auth'
 import { db } from './db'
+import { useLojas } from './lojas'
 import { refreshCatalog, refreshConfig, startSyncEngine } from './sync'
 import { useOnline } from './hooks'
 import { BlockedScreen, LoginScreen } from './pages/LoginPage'
@@ -38,6 +39,7 @@ function Shell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () => vo
     | { id: string; nome: string }
     | null
     | undefined
+  const { lojas, lojaAtiva, switchLoja } = useLojas()
   const pendingCount =
     useLiveQuery(
       () => db.sales.where('status').anyOf('pending', 'server_pending', 'error').count(),
@@ -58,7 +60,24 @@ function Shell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () => vo
           <img src="/zoom.png" alt="Logo Zoom Aventura" className="h-10 w-10 rounded-full bg-white object-contain" />
           <div className="hidden leading-tight sm:block">
             <div className="font-bold">Zoom PDV</div>
-            <div className="text-xs text-slate-500">{perfil?.nome ?? 'Loja padrão'}</div>
+            {lojas.length > 1 ? (
+              <select
+                value={lojaAtiva?.id ?? ''}
+                onChange={(e) => void switchLoja(e.target.value)}
+                disabled={!online}
+                className="mt-0.5 w-36 rounded-md border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-xs text-slate-300 outline-none focus:border-brand-500 disabled:opacity-50"
+              >
+                {lojas.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.nome}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="text-xs text-slate-500">
+                {lojaAtiva?.nome ?? perfil?.nome ?? 'Carregando loja…'}
+              </div>
+            )}
           </div>
         </div>
 

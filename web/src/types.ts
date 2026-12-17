@@ -63,7 +63,7 @@ export interface PdvUser {
   foto?: string | null
   role: Role
   active: boolean
-  /** lojas/perfis liberados pelo admin; vazio/ausente = todos */
+  /** lojas/perfis atribuídos pelo admin; vazio/ausente = ainda não atribuído */
   perfil_ids?: string[]
   settings?: UserSettings
 }

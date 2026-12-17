@@ -17,7 +17,7 @@ export interface PdvUser {
   foto?: string | null
   role: Role
   active: boolean
-  /** ids de perfis/lojas que o usuário pode operar; vazio/ausente = todos */
+  /** ids de perfis/lojas que o admin liberou; vazio/ausente = ainda não atribuído */
   perfil_ids?: string[]
   settings?: UserSettings
   createdAt?: unknown
@@ -44,6 +44,12 @@ export interface AppConfig {
 export interface ConfigProfile extends AppConfig {
   id: string
   nome: string
+}
+
+export interface ReferenceData {
+  situacoes: NamedRef[]
+  formas_pagamento: NamedRef[]
+  lojas: NamedRef[]
 }
 
 export interface SaleItemIn {
@@ -87,4 +93,9 @@ export interface SaleRecord extends SaleIn {
   canceled_by?: SaleAuthor
   editedAt?: number
   edited_by?: SaleAuthor
+  /** snapshot imutável usado para reenviar a venda */
+  gc_perfil_id?: string | null
+  perfil_nome?: string
+  /** config válida na primeira submissão, sempre incluída nas retries */
+  gc_perfil_config?: AppConfig
 }
