@@ -3,7 +3,12 @@ import express, { type Request } from 'express'
 import { FieldValue } from 'firebase-admin/firestore'
 import { invalidateUser, requireAdmin, requireAuth, userOf } from './auth'
 import { gcGet, gcGetAll } from './gestaoClick'
-import { referenceData, retryPendingSales, submitSaleToGestaoClick } from './sales'
+import {
+  cancelSaleInGestaoClick,
+  referenceData,
+  retryPendingSales,
+  submitSaleToGestaoClick,
+} from './sales'
 import {
   countPending,
   createProfile,
@@ -14,6 +19,7 @@ import {
   getSale,
   getUser,
   listProfiles,
+  listSales,
   listSalesByStatus,
   listUsers,
   putProfile,
@@ -22,7 +28,7 @@ import {
   saveConfig,
   setCache,
 } from './store'
-import type { AppConfig, ConfigProfile, NamedRef, SaleIn, UserSettings } from './types'
+import type { AppConfig, ConfigProfile, NamedRef, SaleIn, SaleRecord, UserSettings } from './types'
 
 export const app = express()
 app.use(cors({ origin: true }))
@@ -46,13 +52,14 @@ const CONFIG_KEYS = [
   'termo_texto',
   'nome_canal_venda',
   'catalog_item_ids',
+  'formas_pagamento_ids',
 ] as const
 
 function configPatchFrom(body: unknown): { patch: Partial<AppConfig> } | { error: string } {
   const b = (body ?? {}) as Record<string, unknown>
   const patch: Record<string, unknown> = {}
   for (const k of CONFIG_KEYS) {
-    if (k === 'catalog_item_ids') continue
+    if (k === 'catalog_item_ids' || k === 'formas_pagamento_ids') continue
     if (k in b) patch[k] = b[k]
   }
   if ('catalog_item_ids' in b) {
@@ -66,6 +73,13 @@ function configPatchFrom(body: unknown): { patch: Partial<AppConfig> } | { error
     }
     patch.catalog_item_ids = [...new Set(b.catalog_item_ids as string[])]
   }
+  if ('formas_pagamento_ids' in b) {
+    const v = b.formas_pagamento_ids
+    if (v !== null && (!Array.isArray(v) || !v.every((id) => Number.isFinite(Number(id))))) {
+      return { error: 'Formas de pagamento inválidas' }
+    }
+    patch.formas_pagamento_ids = v === null ? null : [...new Set((v as unknown[]).map(Number))]
+  }
   return { patch: patch as Partial<AppConfig> }
 }
 
@@ -75,10 +89,18 @@ interface ResolvedConfig {
   perfil: { id: string; nome: string } | null
 }
 
+function perfilPermitido(user: ReturnType<typeof userOf>, perfilId: string): boolean {
+  const allowed = user.perfil_ids
+  if (!allowed || allowed.length === 0) return true
+  return allowed.includes(perfilId)
+}
+
 async function resolveConfigFor(req: Request): Promise<ResolvedConfig> {
   const base = await getConfig()
-  const pid = userOf(req).settings?.perfil_id
-  const perfilDoc = pid ? await getProfile(String(pid)) : null
+  const user = userOf(req)
+  const pid = user.settings?.perfil_id
+  const perfilDoc =
+    pid && perfilPermitido(user, String(pid)) ? await getProfile(String(pid)) : null
   if (!perfilDoc) return { base, config: base, perfil: null }
   const config = { ...base } as Record<string, unknown>
   const src = perfilDoc as unknown as Record<string, unknown>
@@ -213,6 +235,10 @@ app.put('/api/me/settings', async (req, res) => {
         res.status(400).json({ error: 'Perfil de configuração não encontrado' })
         return
       }
+      if (!perfilPermitido(me, String(pid))) {
+        res.status(403).json({ error: 'Você não tem acesso a essa loja/perfil' })
+        return
+      }
       settings.perfil_id = String(pid)
     }
   }
@@ -304,6 +330,21 @@ app.patch('/api/users/:uid', requireAdmin, async (req, res) => {
     }
     patch.role = body.role
   }
+  if ('perfil_ids' in body) {
+    const v = body.perfil_ids
+    if (!Array.isArray(v) || !v.every((id) => typeof id === 'string')) {
+      res.status(400).json({ error: 'Lista de lojas/perfis inválida' })
+      return
+    }
+    const ids = [...new Set(v as string[])]
+    for (const id of ids) {
+      if (!(await getProfile(id))) {
+        res.status(400).json({ error: `Perfil não encontrado: ${id}` })
+        return
+      }
+    }
+    patch.perfil_ids = ids
+  }
   await putUser(uid, patch)
   invalidateUser(uid)
   res.json({ user: { ...target, ...patch } })
@@ -375,18 +416,15 @@ app.post('/api/config', requireAdmin, async (req, res) => {
   res.json({ config })
 })
 
-function validateSale(body: unknown): SaleIn | null {
+function validateSalePayload(body: unknown): Omit<SaleIn, 'client_uuid' | 'createdAt'> | null {
   const b = body as Partial<SaleIn>
-  if (!b || typeof b.client_uuid !== 'string' || b.client_uuid.length < 8) return null
-  if (!Array.isArray(b.itens) || b.itens.length === 0) return null
+  if (!b || !Array.isArray(b.itens) || b.itens.length === 0) return null
   for (const i of b.itens) {
     if (!i || num(i.produto_id) <= 0 || num(i.quantidade) <= 0 ||
       (i.tipo != null && i.tipo !== 'servico' && i.tipo !== 'produto')) return null
   }
   if (b.pagamentos != null && !Array.isArray(b.pagamentos)) return null
   return {
-    client_uuid: b.client_uuid,
-    createdAt: num(b.createdAt) || Date.now(),
     itens: b.itens.map((i) => ({
       produto_id: num(i.produto_id),
       variacao_id: i.variacao_id ? num(i.variacao_id) : null,
@@ -400,6 +438,18 @@ function validateSale(body: unknown): SaleIn | null {
     })),
     desconto: num(b.desconto),
     total: num(b.total),
+  }
+}
+
+function validateSale(body: unknown): SaleIn | null {
+  const b = body as Partial<SaleIn>
+  if (!b || typeof b.client_uuid !== 'string' || b.client_uuid.length < 8) return null
+  const payload = validateSalePayload(body)
+  if (!payload) return null
+  return {
+    client_uuid: b.client_uuid,
+    createdAt: num(b.createdAt) || Date.now(),
+    ...payload,
   }
 }
 
@@ -463,5 +513,111 @@ app.post('/api/sales/retry', async (_req, res) => {
     res.json(await retryPendingSales())
   } catch (e) {
     res.status(500).json({ error: (e as Error).message })
+  }
+})
+
+app.get('/api/sales', requireAdmin, async (req, res) => {
+  const limit = Math.min(Math.max(num(req.query.limit) || 200, 1), 500)
+  res.json({ sales: await listSales(limit) })
+})
+
+app.get('/api/sales/:uuid', async (req, res) => {
+  const sale = await getSale(String(req.params.uuid))
+  if (!sale) {
+    res.status(404).json({ error: 'Venda não encontrada' })
+    return
+  }
+  res.json({ sale })
+})
+
+app.put('/api/sales/:uuid', requireAdmin, async (req, res) => {
+  const uuid = String(req.params.uuid)
+  const sale = await getSale(uuid)
+  if (!sale) {
+    res.status(404).json({ error: 'Venda não encontrada' })
+    return
+  }
+  if (sale.status === 'canceled') {
+    res.status(409).json({ error: 'Venda estornada não pode ser editada' })
+    return
+  }
+  const payload = validateSalePayload(req.body)
+  if (!payload) {
+    res.status(400).json({ error: 'Payload de venda inválido' })
+    return
+  }
+
+  const u = userOf(req)
+  const updated = { ...sale, ...payload }
+  const patch: Record<string, unknown> = {
+    ...payload,
+    editedAt: Date.now(),
+    edited_by: { uid: u.uid, email: u.email, nome: u.nome },
+    error: null,
+  }
+
+  if (sale.gc_venda_id) {
+    // já está no GestãoClick: PUT /vendas/{id} substitui itens e pagamentos
+    try {
+      const result = await submitSaleToGestaoClick(updated, sale.config_snapshot)
+      Object.assign(patch, {
+        status: 'synced',
+        warnings: result.warnings,
+        syncedAt: Date.now(),
+      })
+    } catch (e) {
+      Object.assign(patch, { status: 'pending', error: (e as Error).message })
+    }
+  } else if (sale.status !== 'pending') {
+    patch.status = 'pending'
+  }
+
+  await putSale(uuid, patch as Partial<SaleRecord>)
+  res.json({ sale: await getSale(uuid) })
+})
+
+app.post('/api/sales/:uuid/estorno', requireAdmin, async (req, res) => {
+  const uuid = String(req.params.uuid)
+  const sale = await getSale(uuid)
+  if (!sale) {
+    res.status(404).json({ error: 'Venda não encontrada' })
+    return
+  }
+  if (sale.status === 'canceled') {
+    res.json({ sale })
+    return
+  }
+  const u = userOf(req)
+  const canceled_by = { uid: u.uid, email: u.email, nome: u.nome }
+  if (!sale.gc_venda_id) {
+    await putSale(uuid, {
+      status: 'canceled',
+      cancel_requested: false,
+      canceledAt: Date.now(),
+      canceled_by,
+      error: null,
+    })
+    res.json({ sale: await getSale(uuid) })
+    return
+  }
+  try {
+    await cancelSaleInGestaoClick(num(sale.gc_venda_id))
+    await putSale(uuid, {
+      status: 'canceled',
+      cancel_requested: false,
+      canceledAt: Date.now(),
+      canceled_by,
+      error: null,
+    })
+    res.json({ sale: await getSale(uuid) })
+  } catch (e) {
+    // GestãoClick inalcançável: agenda o estorno para a próxima rodada de retry
+    await putSale(uuid, {
+      status: 'pending',
+      cancel_requested: true,
+      canceled_by,
+      error: (e as Error).message,
+    })
+    res.json({ sale: await getSale(uuid), cancel_pending: true })
   }
 })

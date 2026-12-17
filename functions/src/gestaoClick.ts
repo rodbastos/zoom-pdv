@@ -99,3 +99,16 @@ export async function gcPost(path: string, body: unknown): Promise<Record<string
   }
   return json
 }
+
+export async function gcPut(path: string, body: unknown): Promise<Record<string, unknown>> {
+  const json = await request('PUT', path, body)
+  const data = json.data
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    return data as Record<string, unknown>
+  }
+  return json
+}
+
+export async function gcDelete(path: string): Promise<Record<string, unknown>> {
+  return request('DELETE', path)
+}

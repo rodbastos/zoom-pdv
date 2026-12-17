@@ -7,7 +7,9 @@ export default function PrintTermo({ sale, termo }: { sale: LocalSale; termo: st
     <div className="print-termo">
       <div style={{ maxWidth: 700, margin: '0 auto', fontFamily: 'system-ui, sans-serif' }}>
         <div style={{ textAlign: 'center', marginBottom: 24 }}>
-          <div style={{ fontSize: 22, fontWeight: 800 }}>ZOOM AVENTURA — HORTO</div>
+          <div style={{ fontSize: 22, fontWeight: 800 }}>
+            {(sale.loja_nome ?? 'ZOOM AVENTURA').toUpperCase()}
+          </div>
           <div style={{ fontSize: 15, fontWeight: 600, marginTop: 4 }}>
             Termo de Consentimento e Responsabilidade
           </div>

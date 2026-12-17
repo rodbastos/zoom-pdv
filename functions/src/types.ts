@@ -17,6 +17,8 @@ export interface PdvUser {
   foto?: string | null
   role: Role
   active: boolean
+  /** ids de perfis/lojas que o usuário pode operar; vazio/ausente = todos */
+  perfil_ids?: string[]
   settings?: UserSettings
   createdAt?: unknown
   lastLoginAt?: unknown
@@ -35,6 +37,8 @@ export interface AppConfig {
   termo_texto?: string
   nome_canal_venda?: string
   catalog_item_ids?: string[]
+  /** formas de pagamento aceitas; ausente = todas (ou herda do Padrão num perfil) */
+  formas_pagamento_ids?: number[]
 }
 
 export interface ConfigProfile extends AppConfig {
@@ -64,7 +68,7 @@ export interface SaleIn {
   total: number
 }
 
-export type SaleStatus = 'processing' | 'pending' | 'synced' | 'error'
+export type SaleStatus = 'processing' | 'pending' | 'synced' | 'error' | 'canceled'
 
 export interface SaleRecord extends SaleIn {
   status: SaleStatus
@@ -77,4 +81,10 @@ export interface SaleRecord extends SaleIn {
   syncedAt?: number
   created_by?: SaleAuthor
   config_snapshot?: AppConfig
+  /** estorno solicitado mas ainda não confirmado no GestãoClick */
+  cancel_requested?: boolean
+  canceledAt?: number
+  canceled_by?: SaleAuthor
+  editedAt?: number
+  edited_by?: SaleAuthor
 }

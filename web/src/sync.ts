@@ -1,6 +1,13 @@
 import { apiFetch } from './api'
 import { db } from './db'
-import type { AppConfig, CatalogResponse, LocalSale, Refs, StatusResponse } from './types'
+import type {
+  AppConfig,
+  CatalogResponse,
+  LocalSale,
+  Refs,
+  ServerSale,
+  StatusResponse,
+} from './types'
 
 let running = false
 
@@ -44,6 +51,8 @@ export async function processOutbox(): Promise<void> {
           })
         } else if (res.status === 'queued') {
           await db.sales.update(sale.uuid, { status: 'server_pending', error: null })
+        } else if (res.status === 'canceled') {
+          await db.sales.update(sale.uuid, { status: 'canceled', error: null })
         } else {
           await db.sales.update(sale.uuid, {
             status: 'error',
@@ -68,21 +77,29 @@ async function reconcileServerPending(): Promise<void> {
     .equals('server_pending')
     .toArray()
   if (serverPending.length === 0) return
-  try {
-    const res = await apiFetch<{
-      sales: { client_uuid: string; status: string; error?: string | null }[]
-    }>('/api/sales/pending')
-    const pendentes = new Map(res.sales.map((s) => [s.client_uuid, s]))
-    for (const s of serverPending) {
-      const srv = pendentes.get(s.uuid)
-      if (!srv) {
-        await db.sales.update(s.uuid, { status: 'synced' })
-      } else if (srv.status === 'error') {
-        await db.sales.update(s.uuid, { status: 'error', error: srv.error ?? 'Erro no servidor' })
+  for (const s of serverPending) {
+    try {
+      const res = await apiFetch<{ sale: ServerSale }>(`/api/sales/${s.uuid}`)
+      const st = res.sale.status
+      if (st === 'synced') {
+        await db.sales.update(s.uuid, {
+          status: 'synced',
+          gc_venda_id: res.sale.gc_venda_id ?? null,
+          error: null,
+        })
+      } else if (st === 'canceled') {
+        await db.sales.update(s.uuid, { status: 'canceled', error: null })
+      } else if (st === 'error') {
+        await db.sales.update(s.uuid, {
+          status: 'error',
+          error: res.sale.error ?? 'Erro no servidor',
+        })
       }
+      /* pending/processing → segue server_pending */
+    } catch {
+      /* offline ou api fora — reconcilia depois */
+      break
     }
-  } catch {
-    /* offline ou api fora — reconcilia depois */
   }
 }
 

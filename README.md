@@ -51,16 +51,30 @@ vira `admin`** e os próximos entram como `user` **inativo** até aprovação em
 Config → Usuários. `admin` gerencia usuários e as configurações compartilhadas;
 preferências por usuário ficam em `users/{uid}.settings` (`PUT /api/me/settings`).
 
-### Perfis de configuração
+### Perfis de configuração (lojas)
 
-`config/app` é o perfil **Padrão** (global). Admins podem criar perfis nomeados em
-`profiles/{id}` (Config → Perfis de configuração) com loja, situação, termo,
-canal de venda e seleção de itens próprios — campo vazio no perfil **herda o
-Padrão**. Cada usuário escolhe seu perfil em Config → Perfil do PDV
+A Zoom tem várias lojas/pontos de venda (Horto, Bike Park…). `config/app` é o
+perfil **Padrão** (global). Admins podem criar perfis nomeados em `profiles/{id}`
+(Config → Lojas e perfis) com loja, situação, termo, canal de venda, seleção de
+itens **e formas de pagamento aceitas** — campo vazio no perfil **herda o
+Padrão**. Cada usuário escolhe seu perfil em Config → Loja deste PDV
 (`users/{uid}.settings.perfil_id`), útil para PDVs/pontos de venda diferentes.
-A venda grava um snapshot do config efetivo (`sales/{uuid}.config_snapshot`),
-então o reenvio agendado usa a loja/situação do perfil que vendeu. Excluir um
-perfil faz os usuários que o usam voltarem ao Padrão.
+Admins podem restringir em quais lojas cada usuário opera
+(`users/{uid}.perfil_ids` — vazio = todas). A venda grava um snapshot do config
+efetivo (`sales/{uuid}.config_snapshot`), então o reenvio agendado usa a
+loja/situação do perfil que vendeu. Excluir um perfil faz os usuários que o usam
+voltarem ao Padrão.
+
+### Edição e estorno de vendas
+
+No Histórico, cada pedido pode ser **editado** (itens, desconto, pagamentos) ou
+**estornado**. Vendas ainda locais (`pending`/`error`) mudam só no dispositivo e
+seguem a fila normal. Já sincronizadas, a alteração vira `PUT /vendas/{id}` no
+GestãoClick (os itens enviados substituem os anteriores) e o estorno tenta
+`DELETE /vendas/{id}` com fallback para a situação "Cancelada". Se o GestãoClick
+estiver fora, edição/estorno ficam `pending` e o job de retry conclui depois.
+Edição e estorno de vendas já no servidor exigem **admin**; o histórico do admin
+também lista vendas feitas em outros dispositivos (`GET /api/sales`).
 
 ### 3. Plano Blaze
 

@@ -34,6 +34,10 @@ function Shell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () => vo
   const online = useOnline()
   const profile = useAuth((s) => s.profile)
   const signOut = useAuth((s) => s.signOut)
+  const perfil = useLiveQuery(() => db.meta.get('perfil'), [])?.value as
+    | { id: string; nome: string }
+    | null
+    | undefined
   const pendingCount =
     useLiveQuery(
       () => db.sales.where('status').anyOf('pending', 'server_pending', 'error').count(),
@@ -54,7 +58,7 @@ function Shell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () => vo
           <img src="/zoom.png" alt="Logo Zoom Aventura" className="h-10 w-10 rounded-full bg-white object-contain" />
           <div className="hidden leading-tight sm:block">
             <div className="font-bold">Zoom PDV</div>
-            <div className="text-xs text-slate-500">Aventura Horto</div>
+            <div className="text-xs text-slate-500">{perfil?.nome ?? 'Loja padrão'}</div>
           </div>
         </div>
 

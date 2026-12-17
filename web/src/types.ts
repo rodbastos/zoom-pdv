@@ -41,6 +41,7 @@ export interface AppConfig {
   termo_texto?: string
   nome_canal_venda?: string
   catalog_item_ids?: string[]
+  formas_pagamento_ids?: number[] | null
 }
 
 export interface ConfigProfile extends AppConfig {
@@ -62,6 +63,8 @@ export interface PdvUser {
   foto?: string | null
   role: Role
   active: boolean
+  /** lojas/perfis liberados pelo admin; vazio/ausente = todos */
+  perfil_ids?: string[]
   settings?: UserSettings
 }
 
@@ -71,7 +74,7 @@ export interface SalePayment {
   valor: number
 }
 
-export type SaleStatus = 'pending' | 'server_pending' | 'synced' | 'error'
+export type SaleStatus = 'pending' | 'server_pending' | 'synced' | 'error' | 'canceled'
 
 export interface LocalSale {
   uuid: string
@@ -86,6 +89,42 @@ export interface LocalSale {
   error?: string | null
   tries: number
   vendedor?: string | null
+  /** nome da loja/perfil que registrou a venda (para o termo impresso) */
+  loja_nome?: string | null
+}
+
+export interface ServerSaleItem {
+  produto_id: number
+  variacao_id?: number | null
+  tipo?: 'produto' | 'servico'
+  quantidade: number
+  valor_venda: number
+}
+
+export interface ServerSalePayment {
+  forma_pagamento_id: number
+  valor: number
+}
+
+export type ServerSaleStatus = 'processing' | 'pending' | 'synced' | 'error' | 'canceled'
+
+export interface ServerSale {
+  client_uuid: string
+  createdAt: number
+  itens: ServerSaleItem[]
+  pagamentos: ServerSalePayment[]
+  desconto?: number
+  total: number
+  status: ServerSaleStatus
+  gc_venda_id?: number | null
+  gc_codigo?: string | null
+  error?: string | null
+  receivedAt?: number
+  syncedAt?: number
+  canceledAt?: number
+  created_by?: { uid: string; email: string; nome: string }
+  edited_by?: { uid: string; email: string; nome: string }
+  canceled_by?: { uid: string; email: string; nome: string }
 }
 
 export interface CatalogResponse {

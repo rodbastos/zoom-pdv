@@ -44,6 +44,15 @@ export async function listSalesByStatus(status: SaleStatus[]): Promise<SaleRecor
   return snap.docs.map((d) => d.data() as SaleRecord)
 }
 
+export async function listSales(limit = 200): Promise<SaleRecord[]> {
+  const snap = await db()
+    .collection('sales')
+    .orderBy('receivedAt', 'desc')
+    .limit(limit)
+    .get()
+  return snap.docs.map((d) => d.data() as SaleRecord)
+}
+
 export async function countPending(): Promise<number> {
   const snap = await db().collection('sales').where('status', '==', 'pending').count().get()
   return snap.data().count

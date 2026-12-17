@@ -1,4 +1,4 @@
-import { GcError, gcGetAll, gcPost } from './gestaoClick'
+import { GcError, gcDelete, gcGetAll, gcPost, gcPut } from './gestaoClick'
 import { getConfig, listSalesByStatus, putSale, saveConfig } from './store'
 import type { AppConfig, SaleIn } from './types'
 
@@ -72,13 +72,11 @@ async function ensureSituacao(config: AppConfig): Promise<number | null> {
   return null
 }
 
-export async function submitSaleToGestaoClick(
+async function buildVendaPayload(
   sale: SaleIn,
-  configOverride?: AppConfig,
-): Promise<{ venda_id: number; codigo?: string; warnings: string[] }> {
-  const config = configOverride ?? (await getConfig())
-  const warnings: string[] = []
-
+  config: AppConfig,
+  warnings: string[],
+): Promise<Record<string, unknown>> {
   let clienteId: number | null = null
   try {
     clienteId = await ensureConsumidor(config)
@@ -138,13 +136,40 @@ export async function submitSaleToGestaoClick(
         data_vencimento: base.data,
       },
     }))
+  return { ...base, pagamentos }
+}
+
+export async function submitSaleToGestaoClick(
+  sale: SaleIn & { gc_venda_id?: number | null; gc_codigo?: string | null },
+  configOverride?: AppConfig,
+): Promise<{ venda_id: number; codigo?: string; warnings: string[] }> {
+  const config = configOverride ?? (await getConfig())
+  const warnings: string[] = []
+  const payload = await buildVendaPayload(sale, config, warnings)
+  const { pagamentos: _p, ...semPagamentos } = payload
+
+  // edição: a venda já existe no GestãoClick — PUT substitui os itens/pagamentos
+  if (sale.gc_venda_id) {
+    const putBody = { ...payload, ...(sale.gc_codigo ? { codigo: sale.gc_codigo } : {}) }
+    try {
+      await gcPut(`/vendas/${sale.gc_venda_id}`, putBody)
+    } catch (e1) {
+      try {
+        await gcPut(`/vendas/${sale.gc_venda_id}`, { ...semPagamentos, ...(sale.gc_codigo ? { codigo: sale.gc_codigo } : {}) })
+        warnings.push('venda atualizada sem pagamentos embutidos')
+      } catch {
+        throw e1
+      }
+    }
+    return { venda_id: num(sale.gc_venda_id), codigo: sale.gc_codigo ?? undefined, warnings }
+  }
 
   let venda: Record<string, unknown>
   try {
-    venda = await gcPost('/vendas', { ...base, pagamentos })
+    venda = await gcPost('/vendas', payload)
   } catch (e1) {
     try {
-      venda = await gcPost('/vendas', base)
+      venda = await gcPost('/vendas', semPagamentos)
       warnings.push('venda criada sem pagamentos embutidos')
     } catch {
       throw e1
@@ -157,10 +182,42 @@ export async function submitSaleToGestaoClick(
   return { venda_id: vendaId, codigo: venda.codigo as string | undefined, warnings }
 }
 
+export async function cancelSaleInGestaoClick(gcVendaId: number): Promise<void> {
+  try {
+    await gcDelete(`/vendas/${gcVendaId}`)
+    return
+  } catch {
+    /* fallback: marca a situação “Cancelada” */
+  }
+  const situacoes = await gcGetAll('/situacoes_vendas')
+  const cancelada = situacoes.find((s) => /cancel/i.test(String(s.nome ?? '')))
+  const canceladaId = num(cancelada?.id)
+  if (!canceladaId) throw new GcError('Não foi possível excluir a venda e não há situação “Cancelada” no GestãoClick')
+  await gcPut(`/vendas/${gcVendaId}`, { situacao_id: canceladaId })
+}
+
 export async function retryPendingSales(): Promise<{ retried: number; synced: number }> {
   const pendings = await listSalesByStatus(['pending'])
   let synced = 0
   for (const sale of pendings) {
+    if (sale.cancel_requested) {
+      try {
+        if (sale.gc_venda_id) await cancelSaleInGestaoClick(num(sale.gc_venda_id))
+        await putSale(sale.client_uuid, {
+          status: 'canceled',
+          cancel_requested: false,
+          canceledAt: Date.now(),
+          error: null,
+        })
+        synced++
+      } catch (e) {
+        await putSale(sale.client_uuid, {
+          error: (e as Error).message,
+          tries: (sale.tries ?? 0) + 1,
+        })
+      }
+      continue
+    }
     try {
       const res = await submitSaleToGestaoClick(sale, sale.config_snapshot)
       await putSale(sale.client_uuid, {

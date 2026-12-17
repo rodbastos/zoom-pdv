@@ -3,7 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { CheckCircle2, Plus, Printer, X } from 'lucide-react'
 import { db } from '../db'
 import { brl, round2 } from '../format'
-import type { LocalSale, Refs, SalePayment } from '../types'
+import type { AppConfig, LocalSale, Refs, SalePayment } from '../types'
 
 interface Props {
   total: number
@@ -14,7 +14,11 @@ interface Props {
 
 export default function CheckoutModal({ total, onConfirm, onPrint, onClose }: Props) {
   const refs = useLiveQuery(() => db.meta.get('refs'), [])?.value as Refs | undefined
-  const formas = refs?.formas_pagamento ?? []
+  const config = useLiveQuery(() => db.meta.get('config'), [])?.value as AppConfig | undefined
+  const permitidas = config?.formas_pagamento_ids
+  const formas = (refs?.formas_pagamento ?? []).filter(
+    (f) => !permitidas || permitidas.includes(f.id),
+  )
   const [selectedRows, setSelectedRows] = useState<SalePayment[] | null>(null)
   const [saving, setSaving] = useState(false)
   const [done, setDone] = useState<LocalSale | null>(null)
@@ -147,8 +151,8 @@ export default function CheckoutModal({ total, onConfirm, onPrint, onClose }: Pr
 
               {formas.length === 0 && (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-300">
-                  Nenhuma forma de pagamento carregada. Sincronize o catálogo em Config quando
-                  estiver online.
+                  Nenhuma forma de pagamento disponível nesta loja. Confira a seleção de formas
+                  aceitas em Config quando estiver online.
                 </div>
               )}
 

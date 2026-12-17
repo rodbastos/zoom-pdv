@@ -16,6 +16,7 @@ const pickConfigFields = (p: Partial<AppConfig> | undefined): AppConfig => ({
   termo_texto: p?.termo_texto,
   nome_canal_venda: p?.nome_canal_venda,
   catalog_item_ids: p?.catalog_item_ids,
+  formas_pagamento_ids: p?.formas_pagamento_ids,
 })
 
 export default function SettingsPage() {
@@ -173,6 +174,7 @@ export default function SettingsPage() {
           consumidor_cliente_id: editCfg.consumidor_cliente_id,
           termo_texto: editCfg.termo_texto,
           nome_canal_venda: editCfg.nome_canal_venda,
+          formas_pagamento_ids: editCfg.formas_pagamento_ids ?? null,
         },
         editTarget !== '' ? profileNome : undefined,
       )
@@ -245,6 +247,19 @@ export default function SettingsPage() {
 
   const numOrNull = (v: string) => (v === '' ? null : Number(v))
   const emptyOption = editTarget !== '' ? 'Herdar do Padrão' : 'Padrão'
+  const todasFormas = refs?.formas_pagamento.map((f) => f.id) ?? []
+  const formasSelecionadas = editCfg.formas_pagamento_ids ?? todasFormas
+  const allowedProfiles = profile?.perfil_ids?.length
+    ? profiles.filter((p) => profile.perfil_ids!.includes(p.id))
+    : profiles
+
+  const toggleForma = (id: number) => {
+    const cur = formasSelecionadas
+    setEditCfg({
+      ...editCfg,
+      formas_pagamento_ids: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id],
+    })
+  }
 
   return (
     <div className="h-full overflow-y-auto p-4">
@@ -297,10 +312,11 @@ export default function SettingsPage() {
         </section>
 
         <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-          <h2 className="font-semibold">Perfil do PDV</h2>
+          <h2 className="font-semibold">Loja deste PDV</h2>
           <p className="mt-1 text-xs text-slate-400">
-            Cada perfil junta loja, situação da venda, termo e seleção de itens. Escolha qual esta
-            conta usa — vendas e catálogo seguem o perfil escolhido.
+            A Zoom tem várias lojas (Horto, Bike Park…). Cada perfil junta loja, situação da venda,
+            termo, itens e formas de pagamento. Escolha em qual loja esta conta opera — vendas e
+            catálogo seguem o perfil escolhido.
           </p>
           <div className="mt-3 flex items-center gap-2">
             <select
@@ -310,7 +326,7 @@ export default function SettingsPage() {
               className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm outline-none focus:border-brand-500 disabled:opacity-50"
             >
               <option value="">Padrão (configuração global)</option>
-              {profiles.map((p) => (
+              {allowedProfiles.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.nome}
                 </option>
@@ -320,7 +336,7 @@ export default function SettingsPage() {
           {perfilMsg && <p className="mt-2 text-sm text-slate-300">{perfilMsg}</p>}
           {profiles.length === 0 && (
             <p className="mt-2 text-xs text-slate-500">
-              Nenhum perfil criado ainda — um administrador pode criar abaixo.
+              Nenhuma loja/perfil criada ainda — um administrador pode criar abaixo.
             </p>
           )}
         </section>
@@ -329,7 +345,7 @@ export default function SettingsPage() {
           <h2 className="mb-3 font-semibold">Catálogo</h2>
           <div className="flex items-center justify-between gap-3">
             <div className="text-sm text-slate-400">
-              {productCount} item(ns) do Horto selecionado(s) neste dispositivo
+              {productCount} item(ns) selecionado(s) para venda neste PDV
               {perfilAtivo && <> · perfil “{perfilAtivo.nome}”</>}
               {catalogMeta?.updatedAt && (
                 <>
@@ -353,10 +369,10 @@ export default function SettingsPage() {
 
         {isAdmin && (
         <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-          <h2 className="font-semibold">Perfis de configuração</h2>
+          <h2 className="font-semibold">Lojas e perfis de configuração</h2>
           <p className="mt-1 text-xs text-slate-400">
-            As seções abaixo editam o perfil selecionado. Num perfil, campos vazios herdam o valor do
-            Padrão.
+            Um perfil representa uma loja/ponto de venda (ex.: Horto, Bike Park). As seções abaixo
+            editam o perfil selecionado — num perfil, campos vazios herdam o valor do Padrão.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <select
@@ -395,7 +411,7 @@ export default function SettingsPage() {
             <input
               value={newProfileNome}
               onChange={(e) => setNewProfileNome(e.target.value)}
-              placeholder="Nome do novo perfil (ex.: Loja Horto, Quiosque)…"
+              placeholder="Nome da nova loja/perfil (ex.: Horto, Bike Park)…"
               className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm outline-none focus:border-brand-500"
             />
             <button
@@ -414,7 +430,7 @@ export default function SettingsPage() {
 
         {isAdmin && (
         <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-          <h2 className="font-semibold">Itens à venda no Horto</h2>
+          <h2 className="font-semibold">Itens à venda nesta loja</h2>
           <p className="mt-1 text-xs text-slate-400">
             Salvos em “{targetNome}”. Serviços com preço são sugeridos inicialmente; num perfil,
             sem seleção salva o perfil herda a do Padrão.
@@ -500,6 +516,77 @@ export default function SettingsPage() {
                 ))}
               </select>
             </div>
+          </div>
+          <div className="mt-3">
+            <label className="mb-1 block text-xs text-slate-400">
+              Formas de pagamento aceitas nesta loja
+            </label>
+            {editTarget !== '' && editCfg.formas_pagamento_ids == null ? (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm">
+                <span className="text-slate-400">Herdando do Padrão</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditCfg({
+                      ...editCfg,
+                      formas_pagamento_ids: baseCfg.formas_pagamento_ids ?? todasFormas,
+                    })
+                  }
+                  className="text-xs font-semibold text-brand-400 hover:underline"
+                >
+                  Personalizar
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-slate-800 p-2">
+                  {(refs?.formas_pagamento ?? []).map((f) => (
+                    <label
+                      key={f.id}
+                      className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 text-sm hover:bg-slate-800"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={formasSelecionadas.includes(f.id)}
+                        onChange={() => toggleForma(f.id)}
+                        className="accent-brand-500"
+                      />
+                      <span className="min-w-0 flex-1">{f.nome}</span>
+                    </label>
+                  ))}
+                  {(refs?.formas_pagamento ?? []).length === 0 && (
+                    <p className="p-2 text-xs text-slate-500">
+                      Nenhuma forma carregada — sincronize/teste a conexão online.
+                    </p>
+                  )}
+                </div>
+                <div className="mt-1.5 flex items-center gap-3 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setEditCfg({ ...editCfg, formas_pagamento_ids: todasFormas })}
+                    className="text-brand-400 hover:underline"
+                  >
+                    Marcar todas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditCfg({ ...editCfg, formas_pagamento_ids: [] })}
+                    className="text-brand-400 hover:underline"
+                  >
+                    Desmarcar todas
+                  </button>
+                  {editTarget !== '' && (
+                    <button
+                      type="button"
+                      onClick={() => setEditCfg({ ...editCfg, formas_pagamento_ids: undefined })}
+                      className="text-brand-400 hover:underline"
+                    >
+                      Herdar do Padrão
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
           </div>
           <div className="mt-3">
             <label className="mb-1 block text-xs text-slate-400">

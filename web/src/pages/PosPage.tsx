@@ -9,7 +9,7 @@ import { db } from '../db'
 import { brl } from '../format'
 import { cartTotals, useCart } from '../store'
 import { processOutbox } from '../sync'
-import type { AppConfig, LocalSale, Product, SalePayment } from '../types'
+import type { AppConfig, LocalSale, Product, Refs, SalePayment } from '../types'
 
 const DEFAULT_TERMO = `Declaro, para os devidos fins, que recebi os produtos e/ou contratei os serviços descritos acima e que li, compreendi e concordo com os termos e condições da Zoom Aventura, incluindo as regras de segurança das atividades, estando ciente dos riscos inerentes à prática de atividades de aventura.
 
@@ -107,6 +107,11 @@ export default function PosPage() {
   const confirmSale = async (pagamentos: SalePayment[]) => {
     const state = useCart.getState()
     const { subtotal, total: t } = cartTotals(state.itens, state.desconto)
+    const cfg = (await db.meta.get('config'))?.value as AppConfig | undefined
+    const refs = (await db.meta.get('refs'))?.value as Refs | undefined
+    const perfil = (await db.meta.get('perfil'))?.value as { nome: string } | null | undefined
+    const lojaNome =
+      refs?.lojas.find((l) => l.id === cfg?.loja_id)?.nome ?? perfil?.nome ?? null
     const sale: LocalSale = {
       uuid: crypto.randomUUID(),
       createdAt: Date.now(),
@@ -118,6 +123,7 @@ export default function PosPage() {
       status: 'pending',
       tries: 0,
       vendedor: useAuth.getState().profile?.nome ?? null,
+      loja_nome: lojaNome,
     }
     await db.sales.put(sale)
     state.clear()
@@ -191,9 +197,9 @@ export default function PosPage() {
             <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-slate-500">
               <Package size={44} className="text-slate-700" />
               <div>
-                <p className="font-medium text-slate-400">Nenhum item do Horto no catálogo</p>
+                <p className="font-medium text-slate-400">Nenhum item da loja no catálogo</p>
                 <p className="mt-1 text-sm">
-                  Sincronize e selecione os itens do Horto em Configurações.
+                  Sincronize e selecione os itens vendidos nesta loja em Configurações.
                 </p>
               </div>
             </div>
