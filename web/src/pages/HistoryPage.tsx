@@ -1,17 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { CloudUpload, Pencil, RefreshCw, Receipt, Undo2 } from 'lucide-react'
+import { CalendarDays, CloudUpload, FileDown, Pencil, RefreshCw, Receipt, Undo2 } from 'lucide-react'
 import { apiFetch } from '../api'
 import { useAuth } from '../auth'
+import PrintReport from '../components/PrintReport'
 import SaleEditModal, { type EditableItem } from '../components/SaleEditModal'
 import { db } from '../db'
 import { brl, fmtDateTime, round2 } from '../format'
 import { useOnline } from '../hooks'
-import { processOutbox } from '../sync'
+import { processOutbox, refreshCatalog, refreshConfig, type ConfigResponse } from '../sync'
 import type {
-  AppConfig,
   LocalSale,
-  Refs,
   SalePayment,
   SaleStatus,
   ServerSale,
@@ -34,7 +33,15 @@ const serverStatus = (s: ServerSale['status']): SaleStatus =>
         ? 'error'
         : 'synced'
 
-interface HistoryRow {
+const dateKey = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+const toMinutes = (t: string) => {
+  const [h, m] = t.split(':').map(Number)
+  return h * 60 + m
+}
+
+export interface HistoryRow {
   uuid: string
   createdAt: number
   itens: EditableItem[]
@@ -45,6 +52,7 @@ interface HistoryRow {
   gc_venda_id?: number | null
   error?: string | null
   vendedor?: string | null
+  loja?: string | null
   local?: LocalSale
   server?: ServerSale
 }
@@ -55,29 +63,59 @@ export default function HistoryPage() {
   const isAdmin = profile?.role === 'admin'
   const [syncing, setSyncing] = useState(false)
   const [serverSales, setServerSales] = useState<ServerSale[]>([])
+  const [source, setSource] = useState<'loading' | 'server' | 'failed'>('loading')
+  const requestId = useRef(0)
   const [editRow, setEditRow] = useState<HistoryRow | null>(null)
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
+  const [dayFilter, setDayFilter] = useState('')
+  const [timeFrom, setTimeFrom] = useState('')
+  const [timeTo, setTimeTo] = useState('')
+  const [todayOnly, setTodayOnly] = useState(
+    () => localStorage.getItem('pdv_history_today') === 'on',
+  )
+  const [today, setTodayKey] = useState(() => dateKey(new Date()))
+  const [printAt, setPrintAt] = useState<number | null>(null)
 
-  const localSales =
-    useLiveQuery(() => db.sales.orderBy('createdAt').reverse().toArray(), []) ?? []
-  const products = useLiveQuery(() => db.products.toArray(), []) ?? []
-  const refs = useLiveQuery(() => db.meta.get('refs'), [])?.value as Refs | undefined
-  const config = useLiveQuery(() => db.meta.get('config'), [])?.value as AppConfig | undefined
+  const setToday = (on: boolean) => {
+    setTodayOnly(on)
+    localStorage.setItem('pdv_history_today', on ? 'on' : 'off')
+    if (on) {
+      setTodayKey(dateKey(new Date()))
+      setTimeFrom('')
+      setTimeTo('')
+    }
+  }
+
+  const effectiveDay = todayOnly ? today : dayFilter
+
+  const sales = useLiveQuery(() => db.sales.orderBy('createdAt').reverse().toArray(), [])
+  const localSales = useMemo(() => (sales ?? []).filter((s) => isAdmin ||
+    (s.perfil_id && profile?.perfil_ids?.includes(s.perfil_id))), [sales, isAdmin, profile])
+  const products = useLiveQuery(() => db.products.toArray(), [], [])
+  const data = useLiveQuery(async () =>
+    (await db.meta.get(`lojas:${profile?.uid}`))?.value as ConfigResponse | undefined, [profile?.uid])
+  const refs = data?.refs
+  const config = editRow?.server?.config_snapshot ??
+    data?.lojas.find((p) => p.id === editRow?.local?.perfil_id)
 
   const formas = (refs?.formas_pagamento ?? []).filter(
     (f) => !config?.formas_pagamento_ids || config.formas_pagamento_ids.includes(f.id),
   )
 
   const loadServer = useCallback(async () => {
-    if (!isAdmin) return
+    const id = ++requestId.current
     try {
-      const res = await apiFetch<{ sales: ServerSale[] }>('/api/sales?limit=200')
+      const res = await apiFetch<{ sales: ServerSale[] }>('/api/sales?limit=200', {
+        signal: AbortSignal.timeout(20_000),
+      })
+      if (id !== requestId.current) return
       setServerSales(res.sales)
+      setSource('server')
     } catch {
-      /* sem servidor — histórico local já cobre */
+      if (id === requestId.current) setSource('failed')
     }
-  }, [isAdmin])
+  }, [])
 
   useEffect(() => {
     if (online) void loadServer()
@@ -99,8 +137,8 @@ export default function HistoryPage() {
     const formaNome = (id: number) =>
       refs?.formas_pagamento.find((f) => f.id === id)?.nome ?? `Forma #${id}`
     const byUuid = new Map(serverSales.map((s) => [s.client_uuid, s]))
-    const localUuids = new Set(localSales.map((l) => l.uuid))
-    const out: HistoryRow[] = localSales.map((s) => ({
+    const localByUuid = new Map(localSales.map((l) => [l.uuid, l]))
+    const out: HistoryRow[] = localSales.filter((s) => !byUuid.has(s.uuid)).map((s) => ({
       uuid: s.uuid,
       createdAt: s.createdAt,
       itens: s.itens.map((i) => ({ ...i })),
@@ -111,11 +149,11 @@ export default function HistoryPage() {
       gc_venda_id: s.gc_venda_id,
       error: s.error,
       vendedor: s.vendedor,
+      loja: s.loja_nome,
       local: s,
-      server: byUuid.get(s.uuid),
     }))
     for (const s of serverSales) {
-      if (localUuids.has(s.client_uuid)) continue
+      const local = localByUuid.get(s.client_uuid)
       out.push({
         uuid: s.client_uuid,
         createdAt: s.createdAt ?? s.receivedAt ?? 0,
@@ -138,18 +176,63 @@ export default function HistoryPage() {
         status: serverStatus(s.status),
         gc_venda_id: s.gc_venda_id,
         error: s.error,
-        vendedor: s.created_by?.nome ?? null,
+        vendedor: s.created_by?.nome ?? local?.vendedor,
+        loja: s.perfil_nome ?? local?.loja_nome,
+        local,
         server: s,
       })
     }
     return out.sort((a, b) => b.createdAt - a.createdAt)
   }, [localSales, serverSales, productByKey, refs])
 
+  const filteredRows = useMemo(() => {
+    if (!effectiveDay && !timeFrom && !timeTo) return rows
+    const fromMin = timeFrom ? toMinutes(timeFrom) : null
+    const toMin = timeTo ? toMinutes(timeTo) : null
+    return rows.filter((r) => {
+      const d = new Date(r.createdAt)
+      if (effectiveDay && dateKey(d) !== effectiveDay) return false
+      const mins = d.getHours() * 60 + d.getMinutes()
+      if (fromMin != null && mins < fromMin) return false
+      if (toMin != null && mins > toMin) return false
+      return true
+    })
+  }, [rows, effectiveDay, timeFrom, timeTo])
+
+  const filteredTotal = useMemo(
+    () => filteredRows.reduce((a, r) => a + (r.status === 'canceled' ? 0 : r.total), 0),
+    [filteredRows],
+  )
+
+  const periodo = [
+    effectiveDay
+      ? `Dia ${new Date(`${effectiveDay}T00:00:00`).toLocaleDateString('pt-BR')}`
+      : 'Todos os dias',
+    timeFrom || timeTo ? `Horário ${timeFrom || '00:00'}–${timeTo || '23:59'}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  const exportReport = () => {
+    if (!filteredRows.length || printAt != null) return
+    setPrintAt(Date.now())
+    const clear = () => {
+      setPrintAt(null)
+      window.removeEventListener('afterprint', clear)
+    }
+    window.addEventListener('afterprint', clear)
+    setTimeout(() => window.print(), 60)
+  }
+
   const syncNow = async () => {
     setSyncing(true)
     try {
       await processOutbox()
-      await apiFetch('/api/sales/retry', { method: 'POST' }).catch(() => {})
+      setMsg(null)
+      await apiFetch('/api/sales/retry', { method: 'POST' }).catch(() =>
+        setMsg('Não foi possível reprocessar a fila do servidor.'))
+      await refreshCatalog().catch(() => {})
+      await refreshConfig().catch(() => {})
       await loadServer()
     } finally {
       setSyncing(false)
@@ -232,6 +315,7 @@ export default function HistoryPage() {
       } else {
         await db.sales.update(row.uuid, { status: 'canceled', error: null })
       }
+      setEditRow(null)
     } catch (e) {
       setMsg(`Falha ao estornar: ${e instanceof Error ? e.message : 'erro desconhecido'}`)
     }
@@ -247,16 +331,78 @@ export default function HistoryPage() {
   return (
     <div className="h-full overflow-y-auto p-4">
       <div className="mx-auto max-w-3xl">
-        <div className="mb-4 flex items-center justify-between">
-          <h1 className="text-lg font-bold">Vendas</h1>
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <div className="w-full sm:w-auto sm:flex-1">
+            <h1 className="text-lg font-bold">Vendas</h1>
+            <p role="status" className="text-xs text-slate-500">
+              {!online || source === 'failed'
+                ? `${online ? 'Servidor indisponível' : 'Offline'} · ${serverSales.length ? 'Última consulta e vendas locais' : 'Somente este dispositivo'}`
+                : source === 'loading' ? 'Consultando o servidor…'
+                  : `Todos os dispositivos · ${isAdmin ? 'Todas as lojas' : 'Lojas autorizadas'} · Até 200 vendas do servidor e vendas locais`}
+            </p>
+          </div>
+          <button
+            onClick={exportReport}
+            disabled={filteredRows.length === 0 || printAt != null}
+            className="flex items-center gap-2 rounded-xl bg-slate-800 px-3 py-2 text-sm font-semibold hover:bg-slate-700 disabled:opacity-50"
+          >
+            <FileDown size={15} /> Exportar relatório
+          </button>
           <button
             onClick={syncNow}
-            disabled={syncing}
-            className="flex items-center gap-2 rounded-xl bg-slate-800 px-4 py-2 text-sm font-semibold hover:bg-slate-700 disabled:opacity-50"
+            disabled={!online || syncing || source === 'loading'}
+            className="flex items-center gap-2 rounded-xl bg-slate-800 px-3 py-2 text-sm font-semibold hover:bg-slate-700 disabled:opacity-50"
           >
             <RefreshCw size={15} className={syncing ? 'animate-spin' : ''} />
             Sincronizar agora
           </button>
+        </div>
+
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setToday(!todayOnly)}
+            aria-pressed={todayOnly}
+            className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-semibold ${
+              todayOnly
+                ? 'bg-brand-500 text-brand-ink hover:bg-brand-hover'
+                : 'bg-slate-800 hover:bg-slate-700'
+            }`}
+          >
+            <CalendarDays size={15} /> Vendas do dia
+          </button>
+          <input
+            type="date"
+            aria-label="Filtrar por dia"
+            value={effectiveDay}
+            onChange={(e) => { setToday(false); setDayFilter(e.target.value) }}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-sm outline-none focus:border-brand-500"
+          />
+          <input
+            type="time"
+            aria-label="Horário inicial"
+            value={timeFrom}
+            onChange={(e) => setTimeFrom(e.target.value)}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-sm outline-none focus:border-brand-500"
+          />
+          <span className="text-xs text-slate-500">até</span>
+          <input
+            type="time"
+            aria-label="Horário final"
+            value={timeTo}
+            onChange={(e) => setTimeTo(e.target.value)}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-sm outline-none focus:border-brand-500"
+          />
+          {(effectiveDay || timeFrom || timeTo) && (
+            <button
+              onClick={() => { setToday(false); setDayFilter(''); setTimeFrom(''); setTimeTo('') }}
+              className="text-sm font-semibold text-slate-400 hover:text-slate-200"
+            >
+              Limpar
+            </button>
+          )}
+          <span className="ml-auto text-xs text-slate-500">
+            {filteredRows.length} venda{filteredRows.length === 1 ? '' : 's'} · {brl(filteredTotal)}
+          </span>
         </div>
 
         {msg && <p className="mb-3 rounded-xl bg-red-500/10 px-3 py-2 text-sm text-red-400">{msg}</p>}
@@ -264,11 +410,16 @@ export default function HistoryPage() {
         {rows.length === 0 ? (
           <div className="flex flex-col items-center gap-3 py-20 text-center text-slate-500">
             <Receipt size={44} className="text-slate-700" />
-            <p>Nenhuma venda registrada neste dispositivo ainda.</p>
+            <p>{online && source === 'loading' ? 'Buscando vendas…' : 'Nenhuma venda disponível.'}</p>
+          </div>
+        ) : filteredRows.length === 0 ? (
+          <div className="flex flex-col items-center gap-3 py-20 text-center text-slate-500">
+            <Receipt size={44} className="text-slate-700" />
+            <p>Nenhuma venda no período selecionado.</p>
           </div>
         ) : (
           <div className="space-y-2">
-            {rows.map((s) => {
+            {filteredRows.map((s) => {
               const st = STATUS_LABEL[s.status]
               return (
                 <div key={s.uuid} className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
@@ -282,6 +433,7 @@ export default function HistoryPage() {
                       </div>
                       <div className="mt-1 text-xs text-slate-500">
                         {fmtDateTime(s.createdAt)}
+                        {s.loja ? ` · ${s.loja}` : ''}
                         {s.vendedor ? ` · ${s.vendedor}` : ''}
                         {!s.local && ' · outro dispositivo'}
                       </div>
@@ -315,7 +467,7 @@ export default function HistoryPage() {
                             <Undo2 size={13} /> Estornar
                           </button>
                         )}
-                        {s.status === 'error' && s.local && (
+                        {s.status === 'error' && s.local && !s.server && (
                           <button
                             onClick={async () => {
                               await db.sales.update(s.uuid, { status: 'pending', error: null })
@@ -343,11 +495,21 @@ export default function HistoryPage() {
           pagamentos={editRow.pagamentos}
           desconto={editRow.desconto}
           formas={formas}
-          products={products}
+          products={products.filter((p) => config?.catalog_item_ids
+            ? config.catalog_item_ids.includes(p.catalog_key ?? '')
+            : p.tipo === 'servico' && p.valor_venda > 0)}
           saving={saving}
           onSave={(itens, pagamentos, desconto) => void saveEdit(editRow, itens, pagamentos, desconto)}
+          onCancel={() => {
+            setSaving(true)
+            void estornar(editRow).finally(() => setSaving(false))
+          }}
           onClose={() => setEditRow(null)}
         />
+      )}
+
+      {printAt != null && (
+        <PrintReport rows={filteredRows} periodo={periodo} geradoEm={printAt} />
       )}
     </div>
   )

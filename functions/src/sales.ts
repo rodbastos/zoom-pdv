@@ -1,5 +1,5 @@
 import { GcError, gcDelete, gcGetAll, gcPost, gcPut } from './gestaoClick'
-import { getConfig, getProfile, listSalesByStatus, putSale } from './store'
+import { getConfig, listSalesByStatus, putSale } from './store'
 import type { AppConfig, SaleIn } from './types'
 
 function hoje(ts?: number): string {
@@ -131,28 +131,20 @@ async function buildVendaPayload(
 }
 
 export async function submitSaleToGestaoClick(
-  sale: SaleIn & { gc_venda_id?: number | null; gc_codigo?: string | null; gc_perfil_id?: string | null; perfil_nome?: string; gc_perfil_config?: AppConfig },
+  sale: SaleIn & { gc_venda_id?: number | null; gc_codigo?: string | null },
   configOverride?: AppConfig,
 ): Promise<{ venda_id: number; codigo?: string; warnings: string[] }> {
   const warnings: string[] = []
   const config: AppConfig = { ...(configOverride ?? await getConfig()) }
   const formas = config.formas_pagamento_ids
-  if (formas?.length && sale.pagamentos.some((p) => !formas.includes(num(p.forma_pagamento_id)) || num(p.valor) <= 0)) {
+  if (formas && (!sale.pagamentos.length || sale.pagamentos.some((p) => !formas.includes(num(p.forma_pagamento_id)) || num(p.valor) <= 0))) {
     throw new GcError('Forma de pagamento não autorizada para esta loja')
   }
-  const perfil = sale.gc_perfil_id ? await getProfile(sale.gc_perfil_id) : null
-  const perfilSnapshot = sale.gc_perfil_config
-  if (sale.gc_perfil_id && (!perfil || perfil.nome !== sale.perfil_nome ||
-    perfil.loja_id !== perfilSnapshot?.loja_id || perfil.situacao_id !== perfilSnapshot?.situacao_id)) {
-    throw new GcError('A loja do pedido mudou ou não foi encontrada; cancele e registre novamente')
-  }
-  if (perfil?.catalog_item_ids?.length && sale.itens.some((item) =>
-    !perfil.catalog_item_ids!.includes(`${item.tipo === 'servico' ? 'servico' : 'produto'}:${item.produto_id}:${item.tipo === 'servico' ? '' : (item.variacao_id ?? 0)}`),
+  const catalog = config.catalog_item_ids
+  if (catalog && sale.itens.some((item) =>
+    !catalog.includes(item.tipo === 'servico' ? `servico:${item.produto_id}` : `produto:${item.produto_id}:${item.variacao_id ?? 0}`),
   )) throw new GcError('Item fora da seleção da loja; cancele este pedido e registre novamente')
   const payload = await buildVendaPayload(sale, config, warnings)
-  if (sale.gc_venda_id && num(payload.loja_id) !== num(perfilSnapshot?.loja_id)) {
-    throw new GcError('A loja da venda não pode ser alterada; cancele este pedido e registre novamente')
-  }
   const { pagamentos: _p, ...semPagamentos } = payload
 
   // edição: a venda já existe no GestãoClick — PUT substitui os itens/pagamentos

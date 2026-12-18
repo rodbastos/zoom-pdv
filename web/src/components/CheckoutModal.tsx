@@ -1,20 +1,18 @@
 import { useState } from 'react'
-import { useLiveQuery } from 'dexie-react-hooks'
 import { CheckCircle2, Plus, Printer, X } from 'lucide-react'
-import { db } from '../db'
 import { brl, round2 } from '../format'
 import type { AppConfig, LocalSale, Refs, SalePayment } from '../types'
 
 interface Props {
+  config: AppConfig
+  refs: Refs
   total: number
   onConfirm: (pagamentos: SalePayment[]) => Promise<LocalSale>
   onPrint: (sale: LocalSale) => void
   onClose: () => void
 }
 
-export default function CheckoutModal({ total, onConfirm, onPrint, onClose }: Props) {
-  const refs = useLiveQuery(() => db.meta.get('refs'), [])?.value as Refs | undefined
-  const config = useLiveQuery(() => db.meta.get('config'), [])?.value as AppConfig | undefined
+export default function CheckoutModal({ config, refs, total, onConfirm, onPrint, onClose }: Props) {
   const permitidas = config?.formas_pagamento_ids
   const formas = (refs?.formas_pagamento ?? []).filter(
     (f) => !permitidas || permitidas.includes(f.id),
@@ -32,7 +30,7 @@ export default function CheckoutModal({ total, onConfirm, onPrint, onClose }: Pr
   const restante = round2(total - pago)
   const valido =
     rows.length > 0 &&
-    rows.every((r) => r.forma_pagamento_id > 0 && r.valor > 0) &&
+    rows.every((r) => formas.some((f) => f.id === r.forma_pagamento_id) && r.valor > 0) &&
     Math.abs(restante) < 0.005
 
   const updateRow = (i: number, patch: Partial<SalePayment>) =>
@@ -80,13 +78,15 @@ export default function CheckoutModal({ total, onConfirm, onPrint, onClose }: Pr
                 {done.pagamentos.map((p) => `${p.forma_pagamento_nome} ${brl(p.valor)}`).join(' + ')}
               </div>
             </div>
-            <button
-              onClick={() => onPrint(done)}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-100 py-3.5 font-bold text-slate-900 hover:bg-slate-200"
-            >
-              <Printer size={18} />
-              Imprimir termo de consentimento
-            </button>
+            {config?.termo_enabled !== false && (
+              <button
+                onClick={() => onPrint(done)}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-100 py-3.5 font-bold text-slate-900 hover:bg-slate-200"
+              >
+                <Printer size={18} />
+                Imprimir termo de consentimento
+              </button>
+            )}
             <button
               onClick={onClose}
               className="w-full rounded-xl border border-slate-700 py-3 font-semibold text-slate-300 hover:bg-slate-800"

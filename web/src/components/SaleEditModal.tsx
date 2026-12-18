@@ -22,6 +22,8 @@ interface Props {
   products: Product[]
   saving: boolean
   onSave: (itens: EditableItem[], pagamentos: SalePayment[], desconto: number) => void
+  /** chamado quando o usuário zerou todos os itens — cancela/estorna o pedido */
+  onCancel?: () => void
   onClose: () => void
 }
 
@@ -34,6 +36,7 @@ export default function SaleEditModal({
   products,
   saving,
   onSave,
+  onCancel,
   onClose,
 }: Props) {
   const [itens, setItens] = useState<EditableItem[]>(itensInicial)
@@ -263,16 +266,27 @@ export default function SaleEditModal({
             </span>
             <span className="text-xl font-bold text-brand-400">{brl(total)}</span>
           </div>
-          <button
-            disabled={!valido || saving}
-            onClick={() => onSave(itens, pagamentos, round2(desconto))}
-            className="w-full rounded-xl bg-brand-500 py-3.5 font-bold text-brand-ink hover:bg-brand-hover disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-600"
-          >
-            {saving ? 'Salvando…' : 'Salvar alterações'}
-          </button>
+          {itens.length === 0 && onCancel ? (
+            <button
+              disabled={saving}
+              onClick={onCancel}
+              className="w-full rounded-xl bg-red-500 py-3.5 font-bold text-white hover:bg-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {saving ? 'Cancelando…' : 'Cancelar pedido'}
+            </button>
+          ) : (
+            <button
+              disabled={!valido || saving}
+              onClick={() => onSave(itens, pagamentos, round2(desconto))}
+              className="w-full rounded-xl bg-brand-500 py-3.5 font-bold text-brand-ink hover:bg-brand-hover disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-600"
+            >
+              {saving ? 'Salvando…' : 'Salvar alterações'}
+            </button>
+          )}
           <p className="mt-2 text-center text-[11px] text-slate-500">
-            Se a venda já foi para o GestãoClick, a alteração é enviada na hora; senão, entra na
-            fila de sincronização.
+            {itens.length === 0
+              ? 'Sem itens, o pedido será estornado (ou cancelado se ainda não foi enviado).'
+              : 'Se a venda já foi para o GestãoClick, a alteração é enviada na hora; senão, entra na fila de sincronização.'}
           </p>
         </div>
       </div>

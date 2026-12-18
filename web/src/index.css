@@ -82,16 +82,19 @@ body {
   .cart-added-badge, .cart-added-toast, .cart-added-bounce { animation: none; }
 }
 
-.print-termo {
+.print-termo,
+.print-report {
   display: none;
 }
 
 @media print {
+  #root,
   .app-shell {
     display: none !important;
   }
 
-  .print-termo {
+  .print-termo,
+  .print-report {
     display: block !important;
     background: #fff;
     color: #000;

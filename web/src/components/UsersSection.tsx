@@ -5,11 +5,10 @@ import { useAuth } from '../auth'
 import { useOnline } from '../hooks'
 import type { ConfigProfile, PdvUser } from '../types'
 
-export default function UsersSection() {
+export default function UsersSection({ profiles }: { profiles: ConfigProfile[] }) {
   const me = useAuth((s) => s.profile)
   const online = useOnline()
   const [users, setUsers] = useState<PdvUser[] | null>(null)
-  const [profiles, setProfiles] = useState<ConfigProfile[]>([])
   const [msg, setMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [lojasOpen, setLojasOpen] = useState<string | null>(null)
@@ -20,18 +19,15 @@ export default function UsersSection() {
       const res = await apiFetch<{ users: PdvUser[] }>('/api/users')
       setUsers(res.users)
       setPerfilSel(
-        Object.fromEntries(res.users.map((u) => [u.uid, u.perfil_ids ?? []])),
+        Object.fromEntries(res.users.map((u) => [u.uid, u.perfil_ids?.filter((id) => profiles.some((p) => p.id === id)) ?? []])),
       )
     } catch (e) {
       setMsg(`Falha: ${e instanceof Error ? e.message : 'erro desconhecido'}`)
     }
-  }, [])
+  }, [profiles])
 
   useEffect(() => {
     void load()
-    apiFetch<{ profiles: ConfigProfile[] }>('/api/profiles')
-      .then((r) => setProfiles(r.profiles))
-      .catch(() => {})
   }, [load])
 
   const patch = async (
@@ -74,7 +70,7 @@ export default function UsersSection() {
       </div>
       <p className="mt-1 text-xs text-slate-400">
         Quem entra com Google fica pendente até ser aprovado aqui. Ao aprovar, escolha também em
-        quais lojas/perfis o usuário pode operar (vazio = todas). Admins podem alterar as
+        quais lojas o usuário pode operar. Admins têm acesso a todas as lojas e podem alterar as
         configurações compartilhadas e gerenciar usuários.
       </p>
       <div className="mt-3 space-y-2">
@@ -101,7 +97,7 @@ export default function UsersSection() {
                   </div>
                   <div className="truncate text-xs text-slate-500">{u.email}</div>
                 </div>
-                {profiles.length > 0 && (
+                {profiles.length > 0 && u.role === 'user' && (
                   <button
                     onClick={() => setLojasOpen(lojasOpen === u.uid ? null : u.uid)}
                     disabled={busy === u.uid || !online}
@@ -113,8 +109,8 @@ export default function UsersSection() {
                     }`}
                   >
                     <Store size={13} />
-                    <span className="hidden sm:inline">
-                      {sel.length === 0 ? 'Todas as lojas' : `${sel.length} loja(s)`}
+                    <span>
+                      {sel.length === 0 ? 'Lojas' : `${sel.length} loja(s)`}
                     </span>
                   </button>
                 )}
@@ -138,7 +134,14 @@ export default function UsersSection() {
                   </button>
                 ) : (
                   <button
-                    onClick={() => void patch(u.uid, { active: true })}
+                    onClick={() => {
+                      if (u.role === 'user' && !sel.length) {
+                        setLojasOpen(u.uid)
+                        setMsg(profiles.length ? 'Escolha ao menos uma loja antes de aprovar.' : 'Crie uma loja antes de aprovar.')
+                        return
+                      }
+                      void patch(u.uid, u.role === 'admin' ? { active: true } : { active: true, perfil_ids: sel })
+                    }}
                     disabled={busy === u.uid || !online}
                     title="Aprovar acesso"
                     className="flex items-center gap-1 rounded-lg bg-brand-500/15 px-2.5 py-1.5 text-xs font-semibold text-brand-400 hover:bg-brand-500/25 disabled:opacity-50"
@@ -147,11 +150,11 @@ export default function UsersSection() {
                   </button>
                 )}
               </div>
-              {lojasOpen === u.uid && profiles.length > 0 && (
+              {u.role === 'user' && (lojasOpen === u.uid || !u.active) && profiles.length > 0 && (
                 <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
                   <p className="mb-2 text-xs text-slate-400">
                     Lojas/perfis que {u.nome?.split(' ')[0] ?? 'este usuário'} pode operar.
-                    Nenhuma marcada = acesso a todas.
+                    Selecione ao menos uma loja. {u.active ? '' : 'Aprovar também salva a seleção.'}
                   </p>
                   <div className="space-y-1">
                     {profiles.map((p) => (
@@ -172,7 +175,7 @@ export default function UsersSection() {
                   <div className="mt-2 flex items-center gap-2">
                     <button
                       onClick={() => void saveLojas(u.uid)}
-                      disabled={!dirty || busy === u.uid || !online}
+                      disabled={!dirty || !sel.length || busy === u.uid || !online}
                       className="rounded-lg bg-brand-500 px-3 py-1.5 text-xs font-bold text-brand-ink hover:bg-brand-hover disabled:opacity-50"
                     >
                       Salvar lojas

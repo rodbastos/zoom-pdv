@@ -35,6 +35,8 @@ export interface AppConfig {
   situacao_id?: number | null
   consumidor_cliente_id?: number | null
   termo_texto?: string
+  /** exibe o termo de consentimento no checkout; ausente/nulo = herda do Padrão (Padrão: ativado) */
+  termo_enabled?: boolean | null
   nome_canal_venda?: string
   catalog_item_ids?: string[]
   /** formas de pagamento aceitas; ausente = todas (ou herda do Padrão num perfil) */
@@ -96,6 +98,4 @@ export interface SaleRecord extends SaleIn {
   /** snapshot imutável usado para reenviar a venda */
   gc_perfil_id?: string | null
   perfil_nome?: string
-  /** config válida na primeira submissão, sempre incluída nas retries */
-  gc_perfil_config?: AppConfig
 }

@@ -2,7 +2,7 @@ import cors from 'cors'
 import express, { type Request } from 'express'
 import { FieldValue } from 'firebase-admin/firestore'
 import { invalidateUser, requireAdmin, requireAuth, userOf } from './auth'
-import { gcGet, gcGetAll } from './gestaoClick'
+import { GcError, gcGet, gcGetAll } from './gestaoClick'
 import {
   cancelSaleInGestaoClick,
   referenceData,
@@ -50,6 +50,7 @@ const CONFIG_KEYS = [
   'situacao_id',
   'consumidor_cliente_id',
   'termo_texto',
+  'termo_enabled',
   'nome_canal_venda',
   'catalog_item_ids',
   'formas_pagamento_ids',
@@ -59,8 +60,14 @@ function configPatchFrom(body: unknown): { patch: Partial<AppConfig> } | { error
   const b = (body ?? {}) as Record<string, unknown>
   const patch: Record<string, unknown> = {}
   for (const k of CONFIG_KEYS) {
-    if (k === 'catalog_item_ids' || k === 'formas_pagamento_ids') continue
+    if (k === 'catalog_item_ids' || k === 'formas_pagamento_ids' || k === 'termo_enabled') continue
     if (k in b) patch[k] = b[k]
+  }
+  if ('termo_enabled' in b) {
+    if (b.termo_enabled !== null && typeof b.termo_enabled !== 'boolean') {
+      return { error: 'termo_enabled deve ser true, false ou null' }
+    }
+    patch.termo_enabled = b.termo_enabled
   }
   if ('catalog_item_ids' in b) {
     if (
@@ -98,38 +105,16 @@ function mergeProfile(base: AppConfig, perfil: ConfigProfile): AppConfig {
   return { ...config } as AppConfig
 }
 
-async function resolveConfigFor(req: Request): Promise<ResolvedConfig> {
+async function resolveConfigFor(req: Request, origin?: string): Promise<ResolvedConfig & { lojas: ConfigProfile[] }> {
   const base = await getConfig()
   const user = userOf(req)
-  const pid = user.settings?.perfil_id
-  const allowed = user.perfil_ids ?? []
-  const allowedIds = user.role === 'admin' || allowed.length === 0 ? null : new Set(allowed)
-  const perfilId =
-    pid && (!allowedIds || allowedIds.has(String(pid)))
-      ? String(pid)
-      : allowedIds?.size
-        ? allowed[0]
-        : null
-  const perfilDoc = perfilId ? await getProfile(perfilId) : null
-  if (!perfilDoc && allowedIds?.size) {
-    const fallbackId = allowed[0]
-    const fallback = fallbackId ? await getProfile(fallbackId) : null
-    if (fallback) {
-      return { base, config: mergeProfile(base, fallback), perfil: { id: fallback.id, nome: fallback.nome } }
-    }
-  }
-  if (!perfilDoc) {
-    return user.role === 'admin'
-      ? { base, config: base, perfil: null }
-      : { base, config: {}, perfil: null }
-  }
-  const config = { ...base } as Record<string, unknown>
-  const src = perfilDoc as unknown as Record<string, unknown>
-  for (const k of CONFIG_KEYS) {
-    // num perfil, campo nulo/ausente herda o valor do Padrão
-    if (src[k] != null) config[k] = src[k]
-  }
-  return { base, config: { ...config }, perfil: { id: perfilDoc.id, nome: perfilDoc.nome } }
+  const lojas = (await listProfiles())
+    .filter((p) => user.role === 'admin' || user.perfil_ids?.includes(p.id))
+    .map((p) => ({ ...mergeProfile(base, p), id: p.id, nome: p.nome }))
+  const selected = lojas.find((p) => p.id === (origin ?? user.settings?.perfil_id))
+    ?? (origin == null && lojas.length === 1 ? lojas[0] : null)
+  const perfil = selected && { id: selected.id, nome: selected.nome }
+  return { base, lojas, perfil, config: selected ? mergeProfile(base, selected) : {} }
 }
 
 function fotoUrl(fotos: unknown): string | null {
@@ -394,15 +379,17 @@ app.patch('/api/users/:uid', requireAdmin, async (req, res) => {
 
 app.get('/api/status', async (_req, res) => {
   let gestaoClick = false
+  let gestaoClickError: string | undefined
   try {
     await gcGet('/produtos', { pagina: '1' })
     gestaoClick = true
-  } catch {
-    gestaoClick = false
+  } catch (e) {
+    if (e instanceof GcError && e.status === 401) gestaoClickError = e.message
   }
   res.json({
     ok: true,
     gestaoClick,
+    gestaoClickError,
     pending: await countPending(),
     time: new Date().toISOString(),
   })
@@ -437,20 +424,7 @@ app.post('/api/sync', async (_req, res) => {
 
 app.get('/api/config', async (req, res) => {
   const me = userOf(req)
-  const { base, perfil } = await resolveConfigFor(req)
-  if (!perfil) {
-    res.status(409).json({ error: 'Selecione uma loja atribuída ao seu usuário' })
-    return
-  }
-  const profile = await getProfile(perfil.id)
-  if (!profile) {
-    res.status(404).json({ error: 'Loja do perfil não encontrada' })
-    return
-  }
-  const merged: Record<string, unknown> = { ...base }
-  const source = profile as unknown as Record<string, unknown>
-  for (const key of CONFIG_KEYS) if (source[key] != null) merged[key] = source[key]
-  const effectiveConfig = merged as AppConfig
+  const { base, config, perfil, lojas } = await resolveConfigFor(req)
   let refs: ReferenceData
   try {
     refs = await referenceData()
@@ -458,30 +432,17 @@ app.get('/api/config', async (req, res) => {
   } catch {
     refs = (await getCache('refs')) ?? { situacoes: [], formas_pagamento: [], lojas: [] }
   }
-  const allowed = me.role === 'admin' ? undefined : me.perfil_ids
-  const allowedProfiles = allowed?.length
-    ? (await listProfiles()).filter((p) => allowed.includes(p.id))
-    : []
-  const allowedLojas = new Set<number>()
-  for (const allowedProfile of allowedProfiles) {
-    const mergedProfile: Record<string, unknown> = { ...base }
-    const source = allowedProfile as unknown as Record<string, unknown>
-    for (const key of CONFIG_KEYS) if (source[key] != null) mergedProfile[key] = source[key]
-    const lojaId = (mergedProfile as AppConfig).loja_id
-    if (lojaId != null) allowedLojas.add(lojaId)
+  if (me.role !== 'admin') {
+    refs = {
+      ...refs,
+      lojas: refs.lojas.filter((l) => lojas.some((p) => p.loja_id === l.id)),
+      formas_pagamento: refs.formas_pagamento.filter((f) =>
+        lojas.some((p) => !p.formas_pagamento_ids || p.formas_pagamento_ids.includes(f.id))),
+    }
   }
-  const forms = effectiveConfig.formas_pagamento_ids
-  if (forms && forms.length > 0) {
-    refs.formas_pagamento = refs.formas_pagamento.filter((f) => forms.includes(f.id))
-  } else if (me.role !== 'admin') {
-    refs.formas_pagamento = []
-  }
-  const lojas = refs.lojas.filter((loja) => me.role === 'admin' || allowedLojas.has(loja.id))
   res.json({
-    config: effectiveConfig,
-    refs: { ...refs, lojas },
+    config, refs, lojas,
     perfil,
-    profile_id: perfil.id,
     ...(me.role === 'admin' ? { base } : {}),
   })
 })
@@ -543,7 +504,7 @@ app.post('/api/sales', async (req, res) => {
   const existing = await getSale(sale.client_uuid)
   if (existing) {
     res.json({
-      status: existing.status === 'processing' ? 'queued' : existing.status,
+      status: ['processing', 'pending'].includes(existing.status) ? 'queued' : existing.status,
       gc_venda_id: existing.gc_venda_id ?? null,
       queued: existing.status === 'pending',
       error: existing.error ?? null,
@@ -553,14 +514,18 @@ app.post('/api/sales', async (req, res) => {
 
   const u = userOf(req)
   const created_by = { uid: u.uid, email: u.email, nome: u.nome }
-  const { config: effectiveConfig, perfil } = await resolveConfigFor(req)
+  const { config: effectiveConfig, perfil } = await resolveConfigFor(req, req.body.perfil_id)
   if (!perfil) {
     res.status(409).json({ error: 'Selecione uma loja atribuída ao seu usuário' })
     return
   }
+  if (!effectiveConfig.loja_id || (req.body.loja_id != null && req.body.loja_id !== effectiveConfig.loja_id)) {
+    res.status(409).json({ error: 'Confira a loja do GestãoClick vinculada ao perfil da venda.' })
+    return
+  }
   const record = {
     ...sale,
-    gc_perfil_config: effectiveConfig,
+    config_snapshot: effectiveConfig,
     gc_perfil_id: perfil.id,
     perfil_nome: perfil.nome,
   }
@@ -569,9 +534,6 @@ app.post('/api/sales', async (req, res) => {
     status: 'processing',
     receivedAt: Date.now(),
     created_by,
-    config_snapshot: effectiveConfig,
-    gc_perfil_id: perfil.id,
-    perfil_nome: perfil.nome,
   })
 
   try {
@@ -580,8 +542,6 @@ app.post('/api/sales', async (req, res) => {
       status: 'synced',
       gc_venda_id: result.venda_id,
       gc_codigo: result.codigo ?? null,
-      gc_perfil_id: perfil.id,
-      perfil_nome: perfil.nome,
       warnings: result.warnings,
       error: null,
       syncedAt: Date.now(),
@@ -590,8 +550,6 @@ app.post('/api/sales', async (req, res) => {
   } catch (e) {
     await putSale(sale.client_uuid, {
       status: 'pending',
-      gc_perfil_id: perfil.id,
-      perfil_nome: perfil.nome,
       error: (e as Error).message,
       tries: 1,
     })
@@ -599,7 +557,7 @@ app.post('/api/sales', async (req, res) => {
   }
 })
 
-app.get('/api/sales/pending', async (_req, res) => {
+app.get('/api/sales/pending', requireAdmin, async (_req, res) => {
   const sales = await listSalesByStatus(['pending', 'error'])
   res.json({ sales })
 })
@@ -612,14 +570,17 @@ app.post('/api/sales/retry', async (_req, res) => {
   }
 })
 
-app.get('/api/sales', requireAdmin, async (req, res) => {
-  const limit = Math.min(Math.max(num(req.query.limit) || 200, 1), 500)
-  res.json({ sales: await listSales(limit) })
+app.get('/api/sales', async (req, res) => {
+  const user = userOf(req)
+  const limit = Math.floor(Math.min(Math.max(num(req.query.limit) || 200, 1), 500))
+  res.json({ sales: await listSales(limit, user.role === 'admin' ? undefined : user.perfil_ids ?? []) })
 })
 
 app.get('/api/sales/:uuid', async (req, res) => {
   const sale = await getSale(String(req.params.uuid))
-  if (!sale) {
+  const user = userOf(req)
+  if (!sale || (user.role !== 'admin' && sale.created_by?.uid !== user.uid &&
+      (!sale.gc_perfil_id || !user.perfil_ids?.includes(sale.gc_perfil_id)))) {
     res.status(404).json({ error: 'Venda não encontrada' })
     return
   }

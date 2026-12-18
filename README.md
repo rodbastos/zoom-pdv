@@ -57,13 +57,12 @@ A Zoom tem várias lojas/pontos de venda (Horto, Bike Park…). `config/app` é 
 perfil **Padrão** (global). Admins podem criar perfis nomeados em `profiles/{id}`
 (Config → Lojas e perfis) com loja, situação, termo, canal de venda, seleção de
 itens **e formas de pagamento aceitas** — campo vazio no perfil **herda o
-Padrão**. Cada usuário escolhe seu perfil em Config → Loja deste PDV
-(`users/{uid}.settings.perfil_id`), útil para PDVs/pontos de venda diferentes.
-Admins podem restringir em quais lojas cada usuário opera
-(`users/{uid}.perfil_ids` — vazio = todas). A venda grava um snapshot do config
+Padrão**. Em Config → Usuários, o admin libera uma ou mais lojas por operador
+(`users/{uid}.perfil_ids` — vazio = nenhuma; admins operam todas). Em Vender,
+uma loja é automática; com várias, a escolha fica salva por conta no dispositivo.
+A venda grava um snapshot do config
 efetivo (`sales/{uuid}.config_snapshot`), então o reenvio agendado usa a
-loja/situação do perfil que vendeu. Excluir um perfil faz os usuários que o usam
-voltarem ao Padrão.
+loja/situação do perfil que vendeu. O Padrão não é uma loja de venda.
 
 ### Edição e estorno de vendas
 
@@ -73,8 +72,14 @@ seguem a fila normal. Já sincronizadas, a alteração vira `PUT /vendas/{id}` n
 GestãoClick (os itens enviados substituem os anteriores) e o estorno tenta
 `DELETE /vendas/{id}` com fallback para a situação "Cancelada". Se o GestãoClick
 estiver fora, edição/estorno ficam `pending` e o job de retry conclui depois.
-Edição e estorno de vendas já no servidor exigem **admin**; o histórico do admin
-também lista vendas feitas em outros dispositivos (`GET /api/sales`).
+Edição e estorno de vendas já no servidor exigem **admin**. O Histórico combina
+as vendas locais com as últimas 200 recebidas pelo servidor (`GET /api/sales`),
+de qualquer dispositivo. Operadores veem as lojas atribuídas; admins veem todas,
+inclusive vendas antigas sem perfil. **Atualizar** só consulta o histórico;
+**Sincronizar agora** envia vendas pendentes, reprocessa a fila do servidor e
+ainda atualiza catálogo e lojas — é o sync único do app para operadores (a
+tela Config é exclusiva de admins). Publique o índice de `sales`
+em `firestore.indexes.json` antes de liberar a consulta por loja.
 
 ### 3. Plano Blaze
 

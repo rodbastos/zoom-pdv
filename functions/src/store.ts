@@ -44,13 +44,18 @@ export async function listSalesByStatus(status: SaleStatus[]): Promise<SaleRecor
   return snap.docs.map((d) => d.data() as SaleRecord)
 }
 
-export async function listSales(limit = 200): Promise<SaleRecord[]> {
-  const snap = await db()
-    .collection('sales')
-    .orderBy('receivedAt', 'desc')
-    .limit(limit)
-    .get()
-  return snap.docs.map((d) => d.data() as SaleRecord)
+export async function listSales(limit = 200, profileIds?: string[]): Promise<SaleRecord[]> {
+  const query = db().collection('sales').orderBy('receivedAt', 'desc').limit(limit)
+  if (!profileIds) return (await query.get()).docs.map((d) => d.data() as SaleRecord)
+
+  // Firestore accepts at most 30 values in each "in" query.
+  const ids = [...new Set(profileIds)]
+  const sales: SaleRecord[] = []
+  for (let i = 0; i < ids.length; i += 30) {
+    const snap = await query.where('gc_perfil_id', 'in', ids.slice(i, i + 30)).get()
+    sales.push(...snap.docs.map((d) => d.data() as SaleRecord))
+  }
+  return sales.sort((a, b) => (b.receivedAt ?? 0) - (a.receivedAt ?? 0)).slice(0, limit)
 }
 
 export async function countPending(): Promise<number> {

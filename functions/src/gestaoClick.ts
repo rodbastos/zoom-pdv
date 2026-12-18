@@ -50,9 +50,14 @@ async function request(
     /* corpo não-JSON */
   }
 
+  const obj = (json ?? {}) as Record<string, unknown>
+  const detail = (obj.data as { mensagem?: unknown } | undefined)?.mensagem
+  if ((res.status === 401 || obj.code === 401) && typeof detail === 'string' &&
+      /plano atual não lhe permite integrar/i.test(detail)) {
+    throw new GcError('GestãoClick HTTP 401: o plano atual não permite integração com a API.', 401, json)
+  }
   if (!res.ok) throw new GcError(`GestãoClick HTTP ${res.status}`, res.status, json)
 
-  const obj = (json ?? {}) as Record<string, unknown>
   if (typeof obj.code === 'number' && obj.code >= 400) {
     throw new GcError(String(obj.data ?? obj.message ?? `Erro ${obj.code}`), obj.code, obj)
   }

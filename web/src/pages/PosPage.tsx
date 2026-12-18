@@ -8,14 +8,76 @@ import { useAuth } from '../auth'
 import { db } from '../db'
 import { brl } from '../format'
 import { cartTotals, useCart } from '../store'
-import { processOutbox } from '../sync'
-import type { AppConfig, LocalSale, Product, Refs, SalePayment } from '../types'
+import { useOnline } from '../hooks'
+import { processOutbox, refreshConfig, selectStore, type ConfigResponse } from '../sync'
+import type { ConfigProfile, LocalSale, Product, Refs, SalePayment } from '../types'
 
 const DEFAULT_TERMO = `Declaro, para os devidos fins, que recebi os produtos e/ou contratei os serviços descritos acima e que li, compreendi e concordo com os termos e condições da Zoom Aventura, incluindo as regras de segurança das atividades, estando ciente dos riscos inerentes à prática de atividades de aventura.
 
 Declaro ainda estar apto(a) fisicamente para participar das atividades e me comprometo a seguir todas as orientações dos instrutores e monitores responsáveis.`
 
-export default function PosPage() {
+export default function PosPage({ storeError }: { storeError: string }) {
+  const online = useOnline()
+  const user = useAuth((s) => s.profile)!
+  const data = useLiveQuery(async () =>
+    (await db.meta.get(`lojas:${user.uid}`))?.value as ConfigResponse | undefined, [user.uid])
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const lojas = data?.lojas.filter((p) => user.role === 'admin' || user.perfil_ids?.includes(p.id)) ?? []
+  const active = lojas.find((p) => p.id === data?.perfil?.id)
+  const switchStore = async (id: string) => {
+    if (!data || busy) return
+    const cart = useCart.getState()
+    if (cart.itens.length && !window.confirm('Trocar de loja e limpar o carrinho?')) return
+    try {
+      setBusy(true)
+      setError('')
+      await selectStore(user.uid, id, data)
+      cart.clear()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="flex h-full flex-col">
+      {error && <p role="alert" className="p-3 text-red-400">{error}</p>}
+      {data && active?.loja_id ? (
+        <div className="min-h-0 flex-1">
+          <SalePanel key={active.id} config={active} refs={data.refs} />
+        </div>
+      ) : (
+        <div className="m-auto p-5 text-center text-slate-400">
+          {!data ? (!online ? 'Conecte-se para carregar as lojas.' : storeError || error ? 'Falha ao carregar lojas.' : 'Consultando lojas…')
+            : !lojas.length ? (user.role === 'admin' ? 'Cadastre uma loja em Config → Lojas e perfis.' : 'Nenhuma loja liberada. Fale com o administrador.')
+            : active ? 'Esta loja ainda não lança vendas: vincule-a a uma loja do GestãoClick em Configurações → Lojas.'
+            : lojas.length === 1 ? (
+              <button disabled={busy || !online} className="rounded-xl bg-brand-500 px-4 py-3 font-bold text-brand-ink disabled:opacity-50"
+                onClick={() => void switchStore(lojas[0].id)}>
+                {busy ? 'Aguarde…' : `Usar loja ${lojas[0].nome}`}
+              </button>
+            ) : 'Escolha uma loja para começar a vender.'}
+          {!data && !error && storeError && <p role="alert" className="mt-2 text-red-400">{storeError}</p>}
+          <button disabled={busy || !online} className="mx-auto mt-3 block text-brand-400 disabled:opacity-50" onClick={async () => {
+            setBusy(true)
+            setError('')
+            try {
+              await useAuth.getState().refreshProfile()
+              await refreshConfig()
+            } catch (e) {
+              setError((e as Error).message)
+            } finally {
+              setBusy(false)
+            }
+          }}>Atualizar lojas</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function SalePanel({ config, refs }: { config: ConfigProfile; refs: Refs }) {
   const [busca, setBusca] = useState('')
   const [grupo, setGrupo] = useState<number | 'all'>('all')
   const [checkout, setCheckout] = useState(false)
@@ -33,7 +95,7 @@ export default function PosPage() {
   }, [])
 
   const catalog = useLiveQuery(() => db.products.toArray(), [])
-  const selection = useLiveQuery(() => db.meta.get('config'), [])?.value as AppConfig | undefined
+  const selection = config
   const products = useMemo(() => (catalog ?? []).filter((p) =>
     selection?.catalog_item_ids
       ? selection.catalog_item_ids.includes(p.catalog_key ?? '')
@@ -42,7 +104,6 @@ export default function PosPage() {
   const catalogMeta = useLiveQuery(() => db.meta.get('catalog'), [])?.value as
     | { updatedAt?: string; source?: string }
     | undefined
-  const config = useLiveQuery(() => db.meta.get('config'), [])?.value as AppConfig | undefined
 
   const itens = useCart((s) => s.itens)
   const desconto = useCart((s) => s.desconto)
@@ -107,11 +168,7 @@ export default function PosPage() {
   const confirmSale = async (pagamentos: SalePayment[]) => {
     const state = useCart.getState()
     const { subtotal, total: t } = cartTotals(state.itens, state.desconto)
-    const cfg = (await db.meta.get('config'))?.value as AppConfig | undefined
-    const refs = (await db.meta.get('refs'))?.value as Refs | undefined
-    const perfil = (await db.meta.get('perfil'))?.value as { nome: string } | null | undefined
-    const lojaNome =
-      refs?.lojas.find((l) => l.id === cfg?.loja_id)?.nome ?? perfil?.nome ?? null
+    if (!config.loja_id) throw new Error('Loja não configurada')
     const sale: LocalSale = {
       uuid: crypto.randomUUID(),
       createdAt: Date.now(),
@@ -123,7 +180,10 @@ export default function PosPage() {
       status: 'pending',
       tries: 0,
       vendedor: useAuth.getState().profile?.nome ?? null,
-      loja_nome: lojaNome,
+      loja_nome: config.nome,
+      perfil_id: config.id,
+      loja_id: config.loja_id,
+      operador_uid: useAuth.getState().profile?.uid,
     }
     await db.sales.put(sale)
     state.clear()
@@ -147,29 +207,17 @@ export default function PosPage() {
         <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
           {feedback && `${feedback.nome} adicionado. ${feedback.quantidade} no carrinho.`}
         </span>
-        <div className="space-y-2 border-b border-slate-800 p-3">
-          <div className="flex gap-2">
-            <div className="relative min-w-0 flex-1">
-              <Search size={17} className="absolute top-1/2 left-3 -translate-y-1/2 text-slate-500" />
-              <input
-                value={busca}
-                onChange={(e) => setBusca(e.target.value)}
-                placeholder="Buscar produto ou código…"
-                className="w-full rounded-xl border border-slate-800 bg-slate-900 py-2.5 pr-3 pl-9 text-sm outline-none placeholder:text-slate-600 focus:border-brand-500"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={toggleSound}
-              aria-label={soundEnabled ? 'Desativar som ao adicionar' : 'Ativar som ao adicionar'}
-              aria-pressed={soundEnabled}
-              title={soundEnabled ? 'Som ligado' : 'Som desligado'}
-              className="flex w-10 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
-            >
-              {soundEnabled ? <Volume2 size={18} /> : <VolumeX size={18} />}
-            </button>
+        <div className="flex items-center gap-2 border-b border-slate-800 p-3">
+          <div className="relative min-w-24 flex-1">
+            <Search size={17} className="absolute top-1/2 left-3 -translate-y-1/2 text-slate-500" />
+            <input
+              value={busca}
+              onChange={(e) => setBusca(e.target.value)}
+              placeholder="Buscar produto ou código…"
+              className="w-full rounded-xl border border-slate-800 bg-slate-900 py-2.5 pr-3 pl-9 text-sm outline-none placeholder:text-slate-600 focus:border-brand-500"
+            />
           </div>
-          <div className="flex gap-2 overflow-x-auto pb-0.5">
+          <div className="flex min-w-0 items-center gap-2 overflow-x-auto pb-0.5">
             <button
               onClick={() => setGrupo('all')}
               className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
@@ -190,6 +238,16 @@ export default function PosPage() {
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            onClick={toggleSound}
+            aria-label={soundEnabled ? 'Desativar som ao adicionar' : 'Ativar som ao adicionar'}
+            aria-pressed={soundEnabled}
+            title={soundEnabled ? 'Som ligado' : 'Som desligado'}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+          >
+            {soundEnabled ? <Volume2 size={18} /> : <VolumeX size={18} />}
+          </button>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
@@ -298,6 +356,8 @@ export default function PosPage() {
 
       {checkout && (
         <CheckoutModal
+          config={config}
+          refs={refs}
           total={total}
           onConfirm={confirmSale}
           onPrint={handlePrint}

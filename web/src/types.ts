@@ -39,6 +39,7 @@ export interface AppConfig {
   situacao_id?: number | null
   consumidor_cliente_id?: number | null
   termo_texto?: string
+  termo_enabled?: boolean | null
   nome_canal_venda?: string
   catalog_item_ids?: string[]
   formas_pagamento_ids?: number[] | null
@@ -77,6 +78,9 @@ export interface SalePayment {
 export type SaleStatus = 'pending' | 'server_pending' | 'synced' | 'error' | 'canceled'
 
 export interface LocalSale {
+  perfil_id?: string
+  loja_id?: number
+  operador_uid?: string
   uuid: string
   createdAt: number
   itens: CartItem[]
@@ -109,6 +113,8 @@ export interface ServerSalePayment {
 export type ServerSaleStatus = 'processing' | 'pending' | 'synced' | 'error' | 'canceled'
 
 export interface ServerSale {
+  perfil_nome?: string
+  config_snapshot?: AppConfig
   client_uuid: string
   createdAt: number
   itens: ServerSaleItem[]
@@ -137,6 +143,7 @@ export interface CatalogResponse {
 export interface StatusResponse {
   ok: boolean
   gestaoClick: boolean
+  gestaoClickError?: string
   pending: number
   time: string
 }
